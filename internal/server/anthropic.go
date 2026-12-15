@@ -520,8 +520,7 @@ func writeAnthropicTraeError(w http.ResponseWriter, err error) {
 			writeAnthropicError(w, http.StatusUnauthorized, "authentication_error",
 				"Trae 凭证失效：请在 Trae 客户端重新登录（网关会自动读取新凭据）")
 		case ue.UpstreamCode() == 4011 || ue.Status == http.StatusTooManyRequests:
-			writeAnthropicError(w, http.StatusTooManyRequests, "rate_limit_error",
-				"Trae 上游限流（4011）：账号已进入冷却，请稍后重试")
+			writeAnthropicError(w, http.StatusTooManyRequests, "rate_limit_error", upstream4011Message)
 		case ue.Status >= 500:
 			writeAnthropicError(w, http.StatusBadGateway, "api_error", ue.Error())
 		default:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 )
@@ -85,5 +86,42 @@ func TestPerAccountProxyRouting(t *testing.T) {
 	cl3 := proxyChatClient(proxyServer.URL)
 	if cl2 != cl3 {
 		t.Error("相同代理的客户端应该复用连接池")
+	}
+}
+
+// TestEnvProxyWithCNDirect 验证环境变量 HTTP_PROXY 会正常代理国际版，但自动跳过 Trae CN 国内专属域名，
+// 避免容器/系统全局代理误把国内请求发到海外 IP 而触发上游 4011 风控/限流。
+func TestEnvProxyWithCNDirect(t *testing.T) {
+	oldGlobal := GlobalProxy()
+	SetGlobalProxy("")
+	defer SetGlobalProxy(oldGlobal)
+
+	oldEnvProxy := envProxyFunc
+	proxyURL, _ := url.Parse("http://127.0.0.1:7897")
+	envProxyFunc = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	defer func() { envProxyFunc = oldEnvProxy }()
+
+	fn := proxyFuncFor("")
+	for _, tc := range []struct {
+		url       string
+		wantProxy bool
+	}{
+		{"https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat", false},
+		{"https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage", false},
+		{"https://www.trae.cn/login", false},
+		{"https://core-normal.trae.ai/api/agent/v3/llm_utils_chat", true},
+		{"https://api.github.com/repos/foo/bar", true},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, tc.url, nil)
+		u, err := fn(req)
+		if err != nil {
+			t.Fatalf("proxyFuncFor(%s) err: %v", tc.url, err)
+		}
+		if tc.wantProxy && (u == nil || u.String() != proxyURL.String()) {
+			t.Errorf("%s 应走环境代理 %s，实际 %v", tc.url, proxyURL, u)
+		}
+		if !tc.wantProxy && u != nil {
+			t.Errorf("%s 应默认直连绕过环境代理，实际走 %s", tc.url, u.String())
+		}
 	}
 }

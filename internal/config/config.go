@@ -69,7 +69,7 @@ type Config struct {
 	} `json:"pool"`
 
 	Cooldown struct {
-		// SoftRate 限流类软冷却基数（默认 "600s"）。
+		// SoftRate 限流类软冷却基数（默认 "60s"）。
 		SoftRate string `json:"soft_rate"`
 		// SoftRateMax 软冷却指数退避封顶（默认 "2h"）。
 		SoftRateMax string `json:"soft_rate_max"`
@@ -275,7 +275,7 @@ func Default() *Config {
 	c.Pool.IdleWeightPerHour = 0.5
 	c.Pool.IdleWeightMax = 5.0
 	c.Pool.PickGap = "0s"
-	c.Cooldown.SoftRate = "600s"
+	c.Cooldown.SoftRate = "60s"
 	c.Cooldown.SoftRateMax = "2h"
 	c.Cooldown.ModelCooldown = "600s"
 	c.Schedule.CheckinEnabled = true
@@ -511,7 +511,7 @@ func (c *Config) BreakerCooldownDur() (time.Duration, error) {
 
 // SoftRateDur 限流软冷却基数。
 func (c *Config) SoftRateDur() (time.Duration, error) {
-	return c.dur(c.Cooldown.SoftRate, "600s", "cooldown.soft_rate")
+	return c.dur(c.Cooldown.SoftRate, "60s", "cooldown.soft_rate")
 }
 
 // SoftRateMaxDur 软冷却指数退避封顶。

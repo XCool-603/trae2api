@@ -177,7 +177,7 @@ func New(opt Options) *Pool {
 		opt.BreakerCooldown = 30 * time.Minute
 	}
 	if opt.SoftRateBase <= 0 {
-		opt.SoftRateBase = 10 * time.Minute
+		opt.SoftRateBase = time.Minute
 	}
 	if opt.SoftRateMax <= 0 {
 		opt.SoftRateMax = 2 * time.Hour

@@ -94,12 +94,39 @@ func proxyFuncFor(proxyURL string) func(*http.Request) (*url.URL, error) {
 				return http.ProxyURL(u)
 			}
 		}
-		return http.ProxyFromEnvironment
+		return envProxyWithCNDirect
 	}
 	if u, err := url.Parse(proxyURL); err == nil {
 		return http.ProxyURL(u)
 	}
-	return http.ProxyFromEnvironment
+	return envProxyWithCNDirect
+}
+
+// envProxyFunc 默认使用标准库 http.ProxyFromEnvironment（测试中可替换以绕开其进程级 sync.Once 缓存）。
+var envProxyFunc = http.ProxyFromEnvironment
+
+// envProxyWithCNDirect 在未显式配置 trae.proxy 或账号级代理时走环境变量代理，
+// 但对 Trae 国内版专属域名（trae-api-cn.mchost.guru / *.trae.cn）默认直连：
+// Docker 或宿主机设置 HTTP_PROXY/HTTPS_PROXY 通常是为了连接国际版 *.trae.ai 与 GitHub，
+// 若未在 NO_PROXY 中排除 mchost.guru，国内账号请求会被送往海外代理 IP 并触发 4011 风控/限流。
+// （显式配置全局或账号级 proxy 时仍严格按用户配置生效，不受此直连规则影响。）
+func envProxyWithCNDirect(req *http.Request) (*url.URL, error) {
+	if req != nil && req.URL != nil && isCNDirectHost(req.URL.Hostname()) {
+		return nil, nil
+	}
+	return envProxyFunc(req)
+}
+
+func isCNDirectHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	return h == "trae-api-cn.mchost.guru" ||
+		h == "trae.cn" ||
+		strings.HasSuffix(h, ".trae.cn") ||
+		h == "trae.com.cn" ||
+		strings.HasSuffix(h, ".trae.com.cn")
 }
 
 // newTransport 构造共享的出站 Transport。

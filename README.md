@@ -350,7 +350,7 @@ POST /trae/api/v2/pay/ide_user_ent_usage      → {usage_summary:{consumed_amoun
   },
 
   "cooldown": {
-    "soft_rate": "600s",      // 限流软冷却基数（按连续次数指数退避）
+    "soft_rate": "60s",       // 限流软冷却基数（按连续次数指数退避）
     "soft_rate_max": "2h",
     "model_cooldown": "600s"  // 模型级冷却基数
   },

@@ -1050,8 +1050,8 @@ func (s *Server) noteFailure(ch *Channel, a *pool.Account, model string, err err
 	if errors.As(err, &ue) {
 		switch {
 		case ue.UpstreamCode() == 4011 || ue.Status == http.StatusTooManyRequests:
-			d := s.pool.CooldownSoftRate(a.UID, "上游 4011 限流")
-			s.logf("WARN: 账号 %s 限流，冷却 %s", a.UID, d)
+			d := s.pool.CooldownSoftRate(a.UID, "上游 4011 限流/风控")
+			s.logf("WARN: 账号 %s 触发上游 4011 限流/风控，冷却 %s（%s）", a.UID, d, trimForLog(ue.Body, 160))
 			return
 		case ue.Status == http.StatusUnauthorized:
 			s.pool.Cooldown(a.UID, pool.CoolHard, 24*time.Hour, "凭证失效（需重新登录客户端）")
@@ -1180,6 +1180,8 @@ func isClientRequestError(ue *traectl.UpstreamError) bool {
 	return false
 }
 
+const upstream4011Message = "Trae 上游限流/风控（4011）：账号已进入短时冷却。注意：即便账号未使用、仍有剩余积分，若出站 IP 为共享/海外代理 IP（如 Clash TUN 未直连 trae-api-cn.mchost.guru 或容器代理）或免费账号接口被上游全局限流，也会立即返回 4011；请确认国内域名直连并稍后重试"
+
 // writeTraeError 把协议错误映射为 OpenAI 错误响应。
 func writeTraeError(w http.ResponseWriter, err error) {
 	var ue *traectl.UpstreamError
@@ -1189,8 +1191,7 @@ func writeTraeError(w http.ResponseWriter, err error) {
 			writeOpenAIError(w, http.StatusUnauthorized, "upstream_unauthorized",
 				"Trae 凭证失效：请在 Trae 客户端重新登录（网关会自动读取新凭据）")
 		case ue.UpstreamCode() == 4011 || ue.Status == http.StatusTooManyRequests:
-			writeOpenAIError(w, http.StatusTooManyRequests, "rate_limit_exceeded",
-				"Trae 上游限流（4011）：账号已进入冷却，请稍后重试")
+			writeOpenAIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", upstream4011Message)
 		case ue.Status >= 500:
 			writeOpenAIError(w, http.StatusBadGateway, "upstream_error", ue.Error())
 		default:

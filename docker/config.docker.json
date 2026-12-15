@@ -13,7 +13,7 @@
   },
 
   "cooldown": {
-    "soft_rate": "600s",
+    "soft_rate": "60s",
     "soft_rate_max": "2h",
     "model_cooldown": "600s"
   },

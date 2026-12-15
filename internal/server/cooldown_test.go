@@ -234,6 +234,18 @@ func TestWriteOpenAIErrorShape(t *testing.T) {
 			t.Errorf("响应体缺少 %s: %s", want, body)
 		}
 	}
+
+	// 验证 4011 在 OpenAI 与 Anthropic 出口均返回清晰的诊断提示与 429
+	rec4011 := httptest.NewRecorder()
+	writeTraeError(rec4011, &traectl.UpstreamError{Status: http.StatusOK, Body: `{"code":4011,"message":"rate limit"}`})
+	if rec4011.Code != http.StatusTooManyRequests || !strings.Contains(rec4011.Body.String(), "trae-api-cn.mchost.guru") {
+		t.Errorf("OpenAI 4011 映射异常: code=%d body=%s", rec4011.Code, rec4011.Body.String())
+	}
+	recAnth := httptest.NewRecorder()
+	writeAnthropicTraeError(recAnth, &traectl.UpstreamError{Status: http.StatusOK, Body: `{"code":4011,"message":"rate limit"}`})
+	if recAnth.Code != http.StatusTooManyRequests || !strings.Contains(recAnth.Body.String(), "trae-api-cn.mchost.guru") {
+		t.Errorf("Anthropic 4011 映射异常: code=%d body=%s", recAnth.Code, recAnth.Body.String())
+	}
 }
 
 // TestNoteFailureClientRequestNotPunished 请求本身不合法时**不冷却任何东西**。
