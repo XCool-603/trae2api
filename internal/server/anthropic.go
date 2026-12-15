@@ -147,7 +147,12 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	tried := map[string]bool{}
 
 	var lastErr error
-	for attempt := 0; attempt < s.maxRotate; attempt++ {
+	maxAttempts := s.effectiveMaxRotate()
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 && s.wafIP != nil && s.wafIP.Active(time.Now()) {
+			s.logf("WARN: WAF IP 级闸激活中，终止本轮轮转（已试 %d 个账号，不再放大请求量）", attempt)
+			break
+		}
 		var newCh *Channel
 		var newRealm string
 		acct, newCh, newRealm := s.pickAccountWithFailover(r.Context(), ch, realmKey, bareModel, owners, tried)
@@ -185,6 +190,12 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		lastErr = runErr
+		if isWAFBlock(runErr) && s.wafIP != nil {
+			if _, justActivated := s.wafIP.NoteWAF(acct.UID, time.Now()); justActivated {
+				s.logf("WARN: WAF IP 级闸已激活（%s）—— 问题在上游按来源 IP 拦截而非账号；本轮不再换号重试",
+					s.wafIP.Status()["last_reason"])
+			}
+		}
 		s.noteFailure(ch, acct, bareModel, runErr)
 		if errors.Is(runErr, errAlreadyStreaming) {
 			st.markFailed()
@@ -194,7 +205,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 
 	st.markFailed()
 	if lastErr != nil {
-		writeAnthropicError(w, http.StatusBadGateway, "api_error", lastErr.Error())
+		writeAnthropicTraeError(w, lastErr)
 		return
 	}
 	writeAnthropicError(w, http.StatusServiceUnavailable, "api_error", "没有可用账号")
@@ -499,4 +510,30 @@ func writeAnthropicError(w http.ResponseWriter, status int, errType, msg string)
 			"message": msg,
 		},
 	})
+}
+
+func writeAnthropicTraeError(w http.ResponseWriter, err error) {
+	var ue *traectl.UpstreamError
+	if errors.As(err, &ue) {
+		switch {
+		case ue.Status == http.StatusUnauthorized:
+			writeAnthropicError(w, http.StatusUnauthorized, "authentication_error",
+				"Trae 凭证失效：请在 Trae 客户端重新登录（网关会自动读取新凭据）")
+		case ue.UpstreamCode() == 4011 || ue.Status == http.StatusTooManyRequests:
+			writeAnthropicError(w, http.StatusTooManyRequests, "rate_limit_error",
+				"Trae 上游限流（4011）：账号已进入冷却，请稍后重试")
+		case ue.Status >= 500:
+			writeAnthropicError(w, http.StatusBadGateway, "api_error", ue.Error())
+		default:
+			writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", ue.Error())
+		}
+		return
+	}
+	var re *traectl.RefreshError
+	if errors.As(err, &re) {
+		writeAnthropicError(w, http.StatusUnauthorized, "authentication_error",
+			"Trae token 续期失败：请重新授权或登录客户端（"+re.Error()+"）")
+		return
+	}
+	writeAnthropicError(w, http.StatusBadGateway, "api_error", err.Error())
 }

@@ -479,11 +479,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 选号 + 轮换：最多尝试 maxRotate 个账号（首个失败则换号重试）。
+	// 选号 + 轮换：最多尝试 effectiveMaxRotate 个账号（首个失败则换号重试）。
 	tried := map[string]bool{}
 	var lastErr error
 	degradedTried := false
-	for attempt := 0; attempt < s.maxRotate; attempt++ {
+	maxAttempts := s.effectiveMaxRotate()
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		// WAF IP 级闸：已激活时**不再尝试下一个账号**。
 		//
 		// 为什么：IP 被封时逐个换号是反效果的 —— 每换一个号就多打一次上游，

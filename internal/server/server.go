@@ -887,3 +887,22 @@ func (s *chatStat) done() {
 		At:         s.start,
 	})
 }
+
+// effectiveMaxRotate 返回单次请求允许轮转的账号上限。
+// 默认保持 s.maxRotate（至少 3），若账号池总数更大（如多个国内号 + 国际兜底号），
+// 则自动放宽到池总数（上限 16），避免还没轮转到国际兜底号就提前终止。
+func (s *Server) effectiveMaxRotate() int {
+	n := s.maxRotate
+	if n <= 0 {
+		n = 3
+	}
+	if n >= 3 && s.pool != nil {
+		if total := len(s.pool.All()); total > n {
+			n = total
+		}
+		if n > 16 {
+			n = 16
+		}
+	}
+	return n
+}

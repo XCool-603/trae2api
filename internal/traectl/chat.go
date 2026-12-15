@@ -19,9 +19,12 @@ import (
 
 // chat 上游常量。
 //
-// 实测（见 Trae2API 阶段一验证报告）：
+// 实测（见 Trae2API 阶段一验证报告与客户端逆向）：
 //   - base 用官方 product.json 中出现的 trae-api-cn.mchost.guru（**不是** api.trae.cn）；
-//   - 三级端点回退：llm_utils_chat → ide/v1/chat → agent/v3/create_agent_task；
+//   - 二级端点回退：llm_utils_chat → ide/v2/llm_raw_chat；
+//     注意：不再回退到 /api/ide/v1/chat 或 /api/agent/v3/create_agent_task，
+//     这两者使用完全不同的请求体结构，强行回退会被上游以 4001 missing conversation_id 拒绝，
+//     反而覆盖掉主端点真实的 4011 限流/鉴权错误并导致池拒绝冷却；
 //   - 上游恒为流式（请求体 stream 必须为 true，非流式由网关在出口聚合）；
 //   - chat 上游**不校验设备指纹**（只有 OAuth 续期严格校验）。
 const (
@@ -31,14 +34,12 @@ const (
 	chatAppID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 	// chatIDEPath 主端点（轻量对话）。
 	chatIDEPath = "/api/agent/v3/llm_utils_chat"
-	// ideV1ChatPath 回退 1。
-	ideV1ChatPath = "/api/ide/v1/chat"
-	// agentTaskPath 回退 2（完整 agent）。
-	agentTaskPath = "/api/agent/v3/create_agent_task"
+	// rawChatV2Path 回退端点（Trae 3.3.101 使用的 raw chat v2，兼容同构消息体）。
+	rawChatV2Path = "/api/ide/v2/llm_raw_chat"
 )
 
-// chatPaths 是端点回退顺序。
-var chatPaths = []string{chatIDEPath, ideV1ChatPath, agentTaskPath}
+// chatPaths 是端点回退顺序（仅在主端点返回 404/405/5xx 时回退）。
+var chatPaths = []string{chatIDEPath, rawChatV2Path}
 
 // defaultUserAgent 是 chat 请求必须携带的 User-Agent。
 //
@@ -276,8 +277,9 @@ func (c *Client) ensureFresh(ctx context.Context) error {
 // 行为要点：
 //   - 上游恒为流式；非流式由调用方聚合（见 Aggregate）。
 //   - 401 会触发一次续期并重试（token 可能在请求瞬间过期）。
-//   - 三级端点回退：仅当**上一个端点返回非 2xx** 时才降级；
-//     一旦拿到 2xx 就开始消费，中途出错不再降级（避免重复计费）。
+//   - 端点回退：仅当主端点返回 404/405/5xx 等"端点不可用"错误时才回退到备用端点；
+//     一旦拿到 2xx（含 SSE 里的 4011/1001 等业务错误）或收到 400/401/403/429，
+//     立即返回真实错误给上层池调度与跨区容灾处理，绝不用备用端点的错误覆盖真实原因。
 func (c *Client) Chat(ctx context.Context, req ChatRequest, onDelta func(Delta) error) error {
 	if err := c.ensureFresh(ctx); err != nil {
 		return err
@@ -290,14 +292,30 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onDelta func(Delta) 
 		if err == nil {
 			return nil
 		}
-		// 已开始消费（拿到了 2xx 但流中断）→ 不再降级重试，避免重复扣费/重复输出
+		// 已拿到 2xx 响应体（包括 SSE event:error 或流中断）→ 绝不降级到另一个端点
 		var consumed *consumedError
 		if errors.As(err, &consumed) {
 			return consumed.err
 		}
 		lastErr = err
+		if !shouldFallbackEndpoint(err) {
+			return err
+		}
 	}
 	return lastErr
+}
+
+// shouldFallbackEndpoint 判定是否应尝试 chatPaths 中的下一个端点。
+// 只有 404/405 或 5xx 说明当前端点路径失效或服务端内部异常，才值得换备用端点；
+// 400/401/403/429 以及网络/超时错误换同一主机的其他路径也无济于事。
+func shouldFallbackEndpoint(err error) bool {
+	var ue *UpstreamError
+	if errors.As(err, &ue) {
+		return ue.Status == http.StatusNotFound ||
+			ue.Status == http.StatusMethodNotAllowed ||
+			ue.Status >= http.StatusInternalServerError
+	}
+	return false
 }
 
 // consumedError 标记「已开始消费响应体」的错误，用于阻止端点降级重试。
@@ -725,13 +743,12 @@ func (c *Client) consume(r io.Reader, onDelta func(Delta) error) error {
 	sc.Buffer(make([]byte, 0, 64<<10), 8<<20) // 单帧可能较大（含 multimodal）
 
 	var (
-		event      string
-		sawTool    bool
-		sawContent bool
-		finish     string
-		usage      *Usage
-		upModel    string
-		errEvent   *sseError
+		event    string
+		sawTool  bool
+		finish   string
+		usage    *Usage
+		upModel  string
+		errEvent *sseError
 		// lastKeepalive 是上一次发心跳的时刻（限流用，避免灌满无意义帧）。
 		lastKeepalive time.Time
 	)
@@ -775,20 +792,17 @@ scanLoop:
 				continue // 未知帧形状：跳过而不是中断整条流
 			}
 			if o.Reasoning != "" {
-				sawContent = true
 				if err := emit(Delta{Reasoning: o.Reasoning}); err != nil {
 					return &consumedError{err}
 				}
 			}
 			if o.Response != "" {
-				sawContent = true
 				if err := emit(Delta{Content: o.Response}); err != nil {
 					return &consumedError{err}
 				}
 			}
 			for _, tc := range o.ToolCalls {
 				sawTool = true
-				sawContent = true
 				d := ToolCallDelta{Index: tc.Index, ID: tc.ID}
 				if tc.FunctionCall != nil {
 					d.Name = tc.FunctionCall.Name
@@ -853,10 +867,10 @@ scanLoop:
 			Body:   fmt.Sprintf(`{"code":%d,"message":%q}`, errEvent.Code, errEvent.Message),
 			Path:   "sse:error",
 		}
-		if sawContent {
-			return &consumedError{upErr}
-		}
-		return upErr
+		// 一旦进入 2xx SSE 流消费，即便首字未吐出也必须包装成 consumedError：
+		// 阻止 Chat() 回退到另一个端点覆盖真实业务错误（如 4011 限流）；
+		// 上层 Server 靠自己的 headersWritten 状态决定是否还能换号重试。
+		return &consumedError{upErr}
 	}
 
 	// 实测陷阱：上游发出 tool_calls 时 finish_reason 仍是 "stop"，
