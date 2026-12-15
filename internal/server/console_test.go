@@ -249,6 +249,7 @@ var frozenContract = []routeProbe{
 	{"GET", "admin/dsh/export", "契约C"},
 	{"GET", "admin/system/update/check", "契约C"},
 	{"POST", "admin/system/update/apply", "契约D"},
+	{"POST", "admin/system/update/config", "契约D"},
 
 	// ---- 契约 E：邀请码与福利体系 ----
 	{"GET", "admin/accounts/probe-uid/invite-code", "契约E"},

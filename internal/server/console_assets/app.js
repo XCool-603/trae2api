@@ -2556,6 +2556,12 @@ async function exportDshEnv() {
 
 // ---------------------------------------------------------------- 系统更新
 
+var lastUpdateInfo = null;
+function formatBytesMB(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
 function closeUpdateModal() { hide('updateModal'); }
 async function checkAppUpdate(isManual) {
   if (isManual) {
@@ -2564,23 +2570,80 @@ async function checkAppUpdate(isManual) {
   }
   try {
     var d = await api('admin/system/update/check');
+    lastUpdateInfo = d;
     if (d.has_update) {
       show('updateAvailableDot');
+      var lbl = $('updateAvailableLabel');
+      if (lbl) {
+        lbl.innerText = '发现 v' + (d.latest || '新版');
+        lbl.classList.remove('hidden');
+      }
+      var vbtn = $('versionBadgeBtn');
+      if (vbtn) vbtn.classList.add('border-amber-500/50', 'bg-amber-500/10', 'text-amber-300');
     } else {
       hide('updateAvailableDot');
+      hide('updateAvailableLabel');
+      var vbtn2 = $('versionBadgeBtn');
+      if (vbtn2) vbtn2.classList.remove('border-amber-500/50', 'bg-amber-500/10', 'text-amber-300');
     }
     if (!isManual) {
       if (d.current) setText('appVersionText', d.current);
       return;
     }
     hide('updateStateChecking'); show('updateStateResult');
-    setText('updateModalCurVer', d.current || '0.1.0');
+    setText('updateModalCurVer', d.current || '0.2.7');
     setText('updateModalLatestVer', d.latest || '—');
+    var chkAuto = $('toggleAutoApplyUpdate');
+    if (chkAuto) chkAuto.checked = !!d.auto_apply;
+
+    var meta = $('updateAssetMeta');
+    if (meta) {
+      var parts = [];
+      if (d.asset_name) parts.push(d.asset_name);
+      if (d.asset_size) parts.push(formatBytesMB(d.asset_size));
+      if (d.checksum_url) parts.push('SHA256 校验');
+      if (parts.length > 0) {
+        meta.innerText = '构建产物: ' + parts.join(' · ');
+        meta.classList.remove('hidden');
+      } else {
+        meta.classList.add('hidden');
+      }
+    }
+
     var badge = $('updateStatusBadge');
     var notes = $('updateNotesBox');
     var dockerTip = $('updateDockerTip');
+    var dockerHotTip = $('updateDockerHotTip');
     var btnDo = $('btnDoUpdate');
-    if (d.is_docker) {
+
+    if (dockerHotTip) {
+      if (d.is_docker && d.docker_hot_update) dockerHotTip.classList.remove('hidden');
+      else dockerHotTip.classList.add('hidden');
+    }
+
+    if (d.supported) {
+      if (badge) {
+        badge.className = 'text-xs font-semibold px-3 py-1 rounded-full ' + (d.has_update ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30');
+        badge.innerText = d.has_update ? (d.is_docker ? '发现新版本 (容器热更)' : '发现新版本') : '当前已是最新';
+      }
+      if (notes && d.release_notes) { notes.innerText = '更新说明：\n' + d.release_notes; notes.classList.remove('hidden'); }
+      else if (notes && d.reason && !d.has_update) { notes.innerText = d.reason; notes.classList.remove('hidden'); }
+      else if (notes) { notes.classList.add('hidden'); }
+      if (dockerTip) {
+        if (d.is_docker && !d.has_update) dockerTip.classList.add('hidden');
+        else if (d.is_docker && d.docker_hot_update) dockerTip.classList.add('hidden');
+        else dockerTip.classList.add('hidden');
+      }
+      if (btnDo) {
+        if (d.has_update && d.download_url) {
+          btnDo.classList.remove('hidden');
+          btnDo.disabled = !!d.updating;
+          btnDo.innerText = d.updating ? '正在更新中...' : '一键自动升级并重启';
+        } else {
+          btnDo.classList.add('hidden');
+        }
+      }
+    } else if (d.is_docker) {
       if (badge) {
         badge.className = 'text-xs font-semibold px-3 py-1 rounded-full ' + (d.has_update ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30');
         badge.innerText = d.has_update ? '发现新版本 (Docker)' : '当前已是最新';
@@ -2589,17 +2652,7 @@ async function checkAppUpdate(isManual) {
       else if (notes) { notes.classList.add('hidden'); }
       if (dockerTip) dockerTip.classList.remove('hidden');
       if (btnDo) btnDo.classList.add('hidden');
-    } else if (d.supported) {
-      if (badge) {
-        badge.className = 'text-xs font-semibold px-3 py-1 rounded-full ' + (d.has_update ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30');
-        badge.innerText = d.has_update ? '发现新版本' : '当前已是最新';
-      }
-      if (notes && d.release_notes) { notes.innerText = '更新说明：\n' + d.release_notes; notes.classList.remove('hidden'); }
-      else if (notes) { notes.classList.add('hidden'); }
-      if (dockerTip) dockerTip.classList.add('hidden');
-      if (btnDo) { if (d.has_update) btnDo.classList.remove('hidden'); else btnDo.classList.add('hidden'); }
     } else {
-      // 本项目没有发布渠道：如实显示"不支持"，并隐藏一键升级按钮
       if (badge) {
         badge.className = 'text-xs font-semibold px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30';
         badge.innerText = '不支持自动更新';
@@ -2621,11 +2674,23 @@ async function checkAppUpdate(isManual) {
     }
   }
 }
+
+async function toggleAutoUpdateSetting(enabled) {
+  try {
+    var r = await post('admin/system/update/config', { auto_apply: !!enabled });
+    toast(r.message || (enabled ? '已开启后台自动更新' : '已关闭后台自动更新'), 'ok');
+  } catch (e) {
+    var chk = $('toggleAutoApplyUpdate');
+    if (chk) chk.checked = !enabled;
+    toast('保存自动更新设置失败：' + errText(e), 'err');
+  }
+}
+
 async function triggerAppUpdate() {
   var btn = $('btnDoUpdate');
   if (btn) {
     btn.disabled = true;
-    btn.innerText = '正在下载并更新...';
+    btn.innerText = '正在下载校验并更新...';
   }
   var successEl = $('updateSuccessMsg');
   var errorEl = $('updateErrorMsg');
@@ -2633,35 +2698,35 @@ async function triggerAppUpdate() {
   if (errorEl) errorEl.classList.add('hidden');
 
   try {
-    var res = await api('admin/system/update/apply', { method: 'POST' });
+    var res = await post('admin/system/update/apply', {});
     if (successEl) {
       successEl.innerText = res.message || '更新完成！服务正在重启...';
       successEl.classList.remove('hidden');
     }
     toast(res.message || '更新成功！网关正在自动重启...', 'ok');
-    if (btn) btn.innerText = '正在重启服务...';
-    // 轮询健康检查，一旦重启成功自动刷新页面
+    if (btn) btn.innerText = '正在重启服务，等待恢复...';
+    // 轮询健康检查，一旦新进程就绪自动刷新页面
     var pollCount = 0;
     var timer = setInterval(async function () {
       pollCount++;
       try {
-        var r = await fetch('/healthz');
+        var r = await fetch('/healthz', { cache: 'no-store' });
         if (r.ok) {
           clearInterval(timer);
           toast('网关已成功重启到新版本！', 'ok');
-          setTimeout(function () { location.reload(); }, 1200);
+          setTimeout(function () { location.reload(); }, 1000);
         }
       } catch (e) {
-        if (pollCount > 30) {
+        if (pollCount > 45) {
           clearInterval(timer);
-          toast('重启等待超时，请手动确认网关运行状态', 'warn');
+          toast('重启等待超时，请手动刷新页面确认运行状态', 'warn');
         }
       }
-    }, 1000);
+    }, 800);
   } catch (e) {
     if (btn) {
       btn.disabled = false;
-      btn.innerText = '一键自动更新';
+      btn.innerText = '一键自动升级并重启';
     }
     if (errorEl) {
       errorEl.innerText = '自动更新失败：' + errText(e);

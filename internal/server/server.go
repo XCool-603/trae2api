@@ -91,7 +91,7 @@ func newPromptRewriter(cfg *config.Config) *prompt.Rewriter {
 // 二进制 `version` 却报 0.1.0。发布流程从没跑过，所以一直没人发现。
 //
 // 这个默认值是**本地 go build 出来的**二进制会报的版本（不含 tag 信息）。
-var Version = "0.2.6"
+var Version = "0.2.7"
 
 // ServiceName 网关身份标识（/healthz 透出，便于宿主识别"假成功"）。
 const ServiceName = "trae2api"
@@ -126,6 +126,8 @@ type Server struct {
 	imports *importValidator
 	// consoleSecret 运行时控制台密码（data/console.json，优先于 config）。
 	consoleSecret *consoleSecretStore
+	// updatePrefs 运行时自动更新偏好（data/update.json，优先于 config）。
+	updatePrefs *updatePrefsStore
 
 	// dsh 内嵌的 DeepSeek Harness 智能体的进程管理器（见 dsh.go）。
 	//
@@ -240,6 +242,7 @@ func New(cfg *config.Config) (*Server, error) {
 		degrade:       &degradeGate{},
 		webAuth:       newWebAuth(cfg.WebPassword),
 		consoleSecret: newConsoleSecretStore(cfg.DataDir),
+		updatePrefs:   newUpdatePrefsStore(cfg.DataDir),
 		loginLimit:    newLoginLimiter(),
 		imports:       newImportValidator(),
 		webhook:       newWebhookNotifier(cfg.Webhook.URL, cfg.Webhook.Secret, cfg.Webhook.Enabled),
@@ -388,6 +391,7 @@ func (s *Server) handler() http.Handler {
 	// "检查更新"模态先报一次失败 —— 那正是要修掉的症状。
 	mux.HandleFunc("GET /admin/system/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /admin/system/update/apply", s.withAuth(s.handleUpdateApply))
+	mux.HandleFunc("POST /admin/system/update/config", s.withAuth(s.handleUpdateConfig))
 	mux.HandleFunc("POST /admin/system/restart", s.withAuth(s.handleSystemRestart))
 	mux.HandleFunc("POST /admin/system/allow_register", s.withAuth(s.handleSetAllowRegister))
 	mux.HandleFunc("POST /auth/register", s.handleRegister)

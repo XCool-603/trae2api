@@ -254,6 +254,10 @@ type Config struct {
 	Update struct {
 		// Enabled 是否启用自动更新检测（默认 true）。
 		Enabled bool `json:"enabled"`
+		// AutoApply 检测到新版本时是否自动下载校验并热更重启（默认 false，可在控制台开关）。
+		AutoApply bool `json:"auto_apply"`
+		// CheckIntervalHours 后台自动巡检更新的间隔小时数（默认 6）。
+		CheckIntervalHours int `json:"check_interval_hours"`
 		// Repo GitHub 仓库名（形如 owner/repo，默认 "XCool-603/trae2api"）。
 		Repo string `json:"repo"`
 	} `json:"update"`
@@ -313,6 +317,7 @@ func Default() *Config {
 	// 也就是说开着的代价仅仅是"多尝一次目录"，而不开则让境外用户多一步配置。
 	c.Intl.Enabled = true
 	c.Update.Enabled = true
+	c.Update.CheckIntervalHours = 6
 	c.Update.Repo = "XCool-603/trae2api"
 	return c
 }
@@ -454,6 +459,9 @@ func (c *Config) normalize() error {
 	}
 	if strings.TrimSpace(c.Update.Repo) == "" {
 		c.Update.Repo = "XCool-603/trae2api"
+	}
+	if c.Update.CheckIntervalHours <= 0 {
+		c.Update.CheckIntervalHours = 6
 	}
 	return nil
 }

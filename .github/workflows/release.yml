@@ -1,16 +1,16 @@
 name: Release
 
-# 触发：推 tag（如 v0.2.0）或手动。
-#
-# 刻意**只**在 tag 上发布：每次 push 都发版会让 release 列表被噪音淹没，
-# 而且用户无法判断哪个版本"该用"。
+# 触发：
+#   - 推送 v* tag 或手动触发：测试 → 发布全平台压缩包与 Release + 推送 GHCR 镜像
+#   - 推送到 main 分支：测试 → 自动构建并推送最新的 GHCR Docker 镜像（:latest / :main）
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的 tag（如 v0.2.0）；手动触发时必填"
+        description: "要发布的 tag（如 v0.2.7）；手动触发时必填"
         required: true
 
 permissions:
@@ -20,6 +20,7 @@ permissions:
 jobs:
   release:
     name: 交叉编译并发布
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,20 +133,39 @@ jobs:
     name: 构建并推送 Docker 镜像 (GHCR)
     runs-on: ubuntu-latest
     needs: [release]
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped')
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        if: startsWith(github.ref, 'refs/heads/')
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 推送 main 镜像前先跑测试
+        if: startsWith(github.ref, 'refs/heads/')
+        run: go test -timeout 300s ./...
 
       - name: 确定版本号与镜像名称
         id: meta
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
-          else
+            APP_VER="${TAG}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
+            APP_VER="${TAG}"
+          else
+            TAG="main"
+            BASE_VER=$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/server/server.go | head -n1)
+            SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
+            APP_VER="${BASE_VER:-0.2.7}+${SHORT_SHA}"
           fi
           # Docker 镜像仓库名称必须全部小写
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "app_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
 
       - name: 设置 QEMU (多架构支持)
@@ -171,6 +191,6 @@ jobs:
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
             ${{ steps.meta.outputs.image }}:latest
           build-args: |
-            APP_VERSION=${{ steps.meta.outputs.tag }}
+            APP_VERSION=${{ steps.meta.outputs.app_ver }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

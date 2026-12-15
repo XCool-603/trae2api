@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strings"
 	"testing"
 
 	"trae2api/internal/config"
@@ -237,5 +241,113 @@ func TestCheckUpdateInDocker(t *testing.T) {
 	}
 	if res.Reason == "" {
 		t.Error("Docker 环境下 res.Reason 应提供更新指引说明")
+	}
+}
+
+// TestCheckUpdateInDockerHotUpdate 验证支持容器热更新的镜像环境（TRAE2API_ENTRYPOINT=1）：
+// Supported 与 DockerHotUpdate 均为 true，且能正常返回匹配资产与 SHA256SUMS 链接。
+func TestCheckUpdateInDockerHotUpdate(t *testing.T) {
+	mockRel := ghRelease{
+		TagName: "v0.9.0",
+		Assets: []ghReleaseAsset{
+			{Name: "trae2api-windows-amd64.zip", BrowserDownloadURL: "https://example.com/win.zip", Size: 100},
+			{Name: "trae2api-linux-amd64.tar.gz", BrowserDownloadURL: "https://example.com/lin64.tar.gz", Size: 2048},
+			{Name: "trae2api-darwin-arm64.tar.gz", BrowserDownloadURL: "https://example.com/macarm.tar.gz", Size: 2048},
+			{Name: "SHA256SUMS", BrowserDownloadURL: "https://example.com/SHA256SUMS", Size: 256},
+		},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(mockRel)
+	}))
+	defer ts.Close()
+
+	t.Setenv("TRAE2API_UPDATE_URL", ts.URL)
+	t.Setenv("TEST_IS_DOCKER", "1")
+	t.Setenv("TEST_DOCKER_HOT_UPDATE", "1")
+
+	res, err := CheckUpdate(context.Background(), "test/repo", "0.2.7")
+	if err != nil {
+		t.Fatalf("CheckUpdate err: %v", err)
+	}
+	if !res.IsDocker || !res.DockerHotUpdate || !res.Supported {
+		t.Fatalf("Docker 热更环境标记异常: is_docker=%v hot=%v supported=%v", res.IsDocker, res.DockerHotUpdate, res.Supported)
+	}
+	if res.ChecksumURL == "" {
+		t.Error("应解析出 ChecksumURL")
+	}
+	if res.AssetSize <= 0 {
+		t.Error("应解析出 AssetSize")
+	}
+}
+
+// TestDownloadAndVerifyAsset 验证 SHA256 校验通过与篡改拦截。
+func TestDownloadAndVerifyAsset(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.Create("trae2api.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write([]byte("good-binary"))
+	_ = zw.Close()
+
+	rawZip := buf.Bytes()
+	sum := sha256.Sum256(rawZip)
+	validSums := fmt.Sprintf("%s  trae2api-windows-amd64.zip\n", hex.EncodeToString(sum[:]))
+	badSums := strings.Repeat("0", 64) + "  trae2api-windows-amd64.zip\n"
+
+	useBadSum := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pkg.zip":
+			_, _ = w.Write(rawZip)
+		case "/SHA256SUMS":
+			if useBadSum {
+				_, _ = w.Write([]byte(badSums))
+			} else {
+				_, _ = w.Write([]byte(validSums))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bin, verified, err := DownloadAndVerifyAsset(context.Background(), srv.URL+"/pkg.zip", srv.URL+"/SHA256SUMS", "trae2api-windows-amd64.zip")
+	if err != nil {
+		t.Fatalf("校验通过场景失败: %v", err)
+	}
+	if !verified || string(bin) != "good-binary" {
+		t.Fatalf("结果不符: verified=%v content=%q", verified, string(bin))
+	}
+
+	useBadSum = true
+	if _, _, err := DownloadAndVerifyAsset(context.Background(), srv.URL+"/pkg.zip", srv.URL+"/SHA256SUMS", "trae2api-windows-amd64.zip"); err == nil {
+		t.Fatal("SHA256 不匹配时必须报错拒绝替换")
+	}
+}
+
+// TestUpdateConfigEndpoint 验证后台自动更新开关的持久化与接口鉴权。
+func TestUpdateConfigEndpoint(t *testing.T) {
+	s := newDSHTestServer(t)
+	dir := t.TempDir()
+	s.cfg = &config.Config{DataDir: dir}
+	s.cfg.Update.Enabled = true
+	s.updatePrefs = newUpdatePrefsStore(dir)
+	h := s.Handler()
+
+	// 打开后台自动更新
+	req := httptest.NewRequest(http.MethodPost, "/admin/system/update/config", strings.NewReader(`{"auto_apply":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /admin/system/update/config status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 新建一个 updatePrefsStore 读取同一目录，确认已持久化
+	reloaded := newUpdatePrefsStore(dir)
+	if !reloaded.AutoApply(false) {
+		t.Error("auto_apply=true 应已持久化到 update.json")
 	}
 }

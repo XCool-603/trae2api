@@ -189,10 +189,20 @@ func (s *Server) RunBackground(ctx context.Context) {
 		if n := s.RefreshCredits(ctx); n > 0 {
 			log.Printf("INFO: 启动额度刷新完成（%d 个账号）", n)
 		}
+		// 启动 30 秒后做一次后台更新检查（仅当开启 auto_apply 时自动静默更新）
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+		s.maybeAutoUpdate(ctx)
 	}()
 
 	creditTicker := time.NewTicker(s.creditsInterval())
 	defer creditTicker.Stop()
+
+	updateTicker := time.NewTicker(s.updateCheckInterval())
+	defer updateTicker.Stop()
 
 	// 指标落盘：比池状态更长的间隔（指标是可丢的观测数据，不必频繁写盘）。
 	// Collector.Save 内部有 dirty 判断，无新请求时不产生磁盘 IO。
@@ -220,6 +230,8 @@ func (s *Server) RunBackground(ctx context.Context) {
 			if n := s.RefreshCredits(ctx); n > 0 {
 				log.Printf("INFO: 定期额度刷新完成（%d 个账号）", n)
 			}
+		case <-updateTicker.C:
+			s.maybeAutoUpdate(ctx)
 		case <-checkinTimer.C:
 			if s.cfg.Schedule.CheckinEnabled {
 				results := s.CheckinAll(ctx)
@@ -244,6 +256,46 @@ func (s *Server) RunBackground(ctx context.Context) {
 // creditsInterval 额度刷新间隔（默认 30 分钟）。
 func (s *Server) creditsInterval() time.Duration {
 	return 30 * time.Minute
+}
+
+func (s *Server) updateCheckInterval() time.Duration {
+	h := 6
+	if s.cfg != nil && s.cfg.Update.CheckIntervalHours > 0 {
+		h = s.cfg.Update.CheckIntervalHours
+	}
+	return time.Duration(h) * time.Hour
+}
+
+// maybeAutoUpdate 在启用了更新检测与后台自动更新（auto_apply）时，自动检查、校验并重启。
+func (s *Server) maybeAutoUpdate(ctx context.Context) {
+	if s.cfg != nil && !s.cfg.Update.Enabled {
+		return
+	}
+	if !s.isAutoUpdateEnabled() {
+		return
+	}
+	repo := "XCool-603/trae2api"
+	if s.cfg != nil && s.cfg.Update.Repo != "" {
+		repo = s.cfg.Update.Repo
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	res, err := CheckUpdate(checkCtx, repo, Version)
+	cancel()
+	if err != nil || res == nil || !res.HasUpdate || !res.Supported || res.DownloadURL == "" {
+		return
+	}
+
+	log.Printf("INFO: 后台检测到新版本 %s（当前 %s），开始自动下载校验并热升级...", res.Latest, Version)
+	applyCtx, cancelApply := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancelApply()
+
+	out, err := s.ApplyUpdate(applyCtx, repo)
+	if err != nil {
+		log.Printf("WARN: 后台自动升级至 %s 失败: %v", res.Latest, err)
+		return
+	}
+	log.Printf("INFO: 后台自动升级至 %s 成功（SHA256 校验=%v），正在重启服务...", out.Version, out.ChecksumVerified)
+	_ = RestartSelf()
 }
 
 // nextCheckinDelay 计算距下一个签到时点的时长。

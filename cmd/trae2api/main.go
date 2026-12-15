@@ -39,6 +39,7 @@ import (
 	cmdsrv "trae2api/internal/cmd/server"
 	"trae2api/internal/cmd/signin"
 	"trae2api/internal/cmd/stats"
+	"trae2api/internal/cmd/update"
 	"trae2api/internal/server"
 )
 
@@ -89,6 +90,8 @@ func dispatch(args []string) int {
 		return login.Run(rest)
 	case "stats", "stat", "monitor":
 		return stats.Run(rest)
+	case "update", "upgrade":
+		return update.Run(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "未知子命令: %s\n\n", name)
 		usage(os.Stderr)
@@ -114,6 +117,7 @@ func usage(w *os.File) {
   invite     邀请与福利（查邀请码 / -redeem 兑换 / -newbie 领新手礼）
   login      OAuth 一键授权（-product trae-cn / solo-cn / trae-intl / solo-intl）
   stats      实时统计 TUI（-once 打印一次后退出）
+  update     检查与一键热更新（-apply 立即升级 / -auto=true 后台静默更新）
   version    显示版本
   help       显示本帮助
 

@@ -33,9 +33,10 @@
             <span class="hidden sm:inline-block px-2 py-0.5 text-[10px] font-semibold bg-gradient-to-r from-indigo-500/20 to-purple-500/20 text-indigo-300 border border-indigo-500/30 rounded-full tracking-wide">
               PRO
             </span>
-            <button id="versionBadgeBtn" onclick="checkAppUpdate(true)" title="点击检查更新" class="px-2 py-0.5 text-[10px] font-mono rounded-full bg-slate-800 text-slate-400 border border-slate-700 hover:border-indigo-500 transition flex items-center gap-1">
-              <span id="appVersionText">0.2.6</span>
+            <button id="versionBadgeBtn" onclick="checkAppUpdate(true)" title="点击检查更新" class="px-2 py-0.5 text-[10px] font-mono rounded-full bg-slate-800 text-slate-400 border border-slate-700 hover:border-indigo-500 transition flex items-center gap-1.5">
+              <span id="appVersionText">0.2.7</span>
               <span id="updateAvailableDot" class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping hidden"></span>
+              <span id="updateAvailableLabel" class="hidden text-[10px] font-sans font-semibold text-amber-300">发现新版本</span>
             </button>
           </div>
           <p class="text-[11px] text-slate-400 font-mono hidden sm:block">Trae 订阅额度 → OpenAI 兼容 API</p>
@@ -1402,13 +1403,29 @@ eyJhbGciOi...----refresh_token_here'></textarea>
       </div>
 
       <!-- Result State -->
-      <div id="updateStateResult" class="space-y-4 hidden">
+      <div id="updateStateResult" class="space-y-3.5 hidden">
         <div class="flex items-center justify-between p-3.5 bg-slate-900/60 rounded-xl border border-slate-800">
           <div>
-            <div class="text-xs text-slate-400">当前版本: <span id="updateModalCurVer" class="font-mono text-slate-200">0.2.6</span></div>
+            <div class="text-xs text-slate-400">当前版本: <span id="updateModalCurVer" class="font-mono text-slate-200">0.2.7</span></div>
             <div class="text-sm font-bold text-white mt-0.5">最新版本: <span id="updateModalLatestVer" class="font-mono text-indigo-400">—</span></div>
+            <div id="updateAssetMeta" class="text-[11px] text-slate-400 font-mono mt-1 hidden"></div>
           </div>
           <div id="updateStatusBadge" class="text-xs font-semibold px-3 py-1 rounded-full"></div>
+        </div>
+
+        <div id="updateAutoApplyBar" class="flex items-center justify-between p-3 bg-slate-900/50 rounded-xl border border-slate-800/80 text-xs">
+          <div>
+            <div class="font-medium text-slate-200">后台自动检查并静默升级</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">每 6 小时自动检查 Release，校验 SHA256 后自动热更并重启</div>
+          </div>
+          <label class="inline-flex items-center cursor-pointer shrink-0 ml-3">
+            <input id="toggleAutoApplyUpdate" type="checkbox" onchange="toggleAutoUpdateSetting(this.checked)" class="sr-only peer" />
+            <div class="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:block after:w-4 after:h-4 after:mt-0.5 after:ml-0.5 after:bg-white after:rounded-full after:transition-all peer-checked:bg-indigo-600"></div>
+          </label>
+        </div>
+
+        <div id="updateDockerHotTip" class="p-3 bg-emerald-950/30 border border-emerald-500/30 rounded-xl text-[11px] text-emerald-200 leading-relaxed hidden">
+          🐳 Docker 容器热更新已就绪：点击下方按钮将自动下载并校验 SHA256，更新二进制后约 1 秒内无缝重启恢复。
         </div>
 
         <div id="updateNotesBox" class="p-3.5 bg-slate-950/80 rounded-xl border border-slate-800 text-xs text-slate-300 max-h-48 overflow-y-auto custom-scroll whitespace-pre-wrap font-mono leading-relaxed hidden"></div>
@@ -1419,20 +1436,19 @@ eyJhbGciOi...----refresh_token_here'></textarea>
             <span class="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-normal">容器化推荐</span>
           </div>
           <div class="text-slate-300 text-[11px] leading-relaxed">
-            <p class="font-medium text-slate-200">方案 A（全自动无人值守更新 · 推荐）：</p>
-            <p class="text-slate-400 mt-0.5">在宿主机执行以下命令启动 Watchtower，后续发布新版将全自动后台平滑静默热更：</p>
+            <p class="font-medium text-slate-200">方案 A（全自动无人值守更新 · Watchtower）：</p>
+            <p class="text-slate-400 mt-0.5">在宿主机执行以下命令启动 Watchtower，后续推送镜像将全自动后台更新：</p>
             <div class="mt-1 flex items-center gap-2">
               <code class="flex-1 p-2 bg-slate-900 border border-slate-800 rounded font-mono text-[11px] text-indigo-300 select-all" id="dockerAutoCmd">docker compose --profile auto-update up -d</code>
               <button onclick="copyText('dockerAutoCmd')" class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[11px] font-medium border border-slate-700 transition shrink-0">复制</button>
             </div>
           </div>
           <div class="text-slate-300 text-[11px] leading-relaxed pt-1.5 border-t border-slate-800/80">
-            <p class="font-medium text-slate-200">方案 B（手动一条命令更新）：</p>
+            <p class="font-medium text-slate-200">方案 B（手动强制重建最新镜像）：</p>
             <div class="mt-1 flex items-center gap-2">
-              <code class="flex-1 p-2 bg-slate-900 border border-slate-800 rounded font-mono text-[11px] text-amber-200 select-all" id="dockerManualCmd">docker compose pull && docker compose up -d</code>
+              <code class="flex-1 p-2 bg-slate-900 border border-slate-800 rounded font-mono text-[11px] text-amber-200 select-all" id="dockerManualCmd">git pull origin main && docker compose build --no-cache && docker compose up -d --force-recreate</code>
               <button onclick="copyText('dockerManualCmd')" class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[11px] font-medium border border-slate-700 transition shrink-0">复制</button>
             </div>
-            <p class="text-[10px] text-slate-400 mt-1">（源码构建用户可执行：<span class="font-mono text-slate-300">git pull && docker compose up -d --build</span>）</p>
           </div>
         </div>
 

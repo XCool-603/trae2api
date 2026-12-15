@@ -21,6 +21,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -450,11 +451,13 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if s.cfg != nil && s.cfg.Update.Repo != "" {
 		repo = s.cfg.Update.Repo
 	}
+	autoApply := s.isAutoUpdateEnabled()
 	if s.cfg != nil && !s.cfg.Update.Enabled {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"supported": false,
-			"reason":    "自动更新已在配置中禁用",
-			"current":   Version,
+			"supported":  false,
+			"auto_apply": autoApply,
+			"reason":     "自动更新已在配置中禁用",
+			"current":    Version,
 		})
 		return
 	}
@@ -463,16 +466,55 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"supported":  true,
+			"auto_apply": autoApply,
 			"current":    Version,
 			"has_update": false,
 			"reason":     "检查更新失败: " + err.Error(),
 		})
 		return
 	}
+	res.AutoApply = autoApply
 	writeJSON(w, http.StatusOK, res)
 }
 
-// handleUpdateApply POST /admin/system/update/apply —— 下载最新版本并执行安全热替换。
+func (s *Server) isAutoUpdateEnabled() bool {
+	def := false
+	if s.cfg != nil {
+		def = s.cfg.Update.AutoApply
+	}
+	return s.updatePrefs.AutoApply(def)
+}
+
+// handleUpdateConfig POST /admin/system/update/config —— 切换后台自动升级偏好。
+func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req struct {
+		AutoApply bool `json:"auto_apply"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_json", "请求体不是合法 JSON")
+		return
+	}
+	if s.updatePrefs == nil && s.cfg != nil && s.cfg.DataDir != "" {
+		s.updatePrefs = newUpdatePrefsStore(s.cfg.DataDir)
+	}
+	if err := s.updatePrefs.SetAutoApply(req.AutoApply); err != nil {
+		writeOpenAIError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	if s.cfg != nil {
+		s.cfg.Update.AutoApply = req.AutoApply
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"auto_apply": req.AutoApply,
+		"message":    map[bool]string{true: "已开启后台自动检查并静默升级", false: "已关闭自动静默升级（保留新版本提醒）"}[req.AutoApply],
+	})
+}
+
+// handleUpdateApply POST /admin/system/update/apply —— 下载校验最新版本并执行安全热替换。
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -490,44 +532,24 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		repo = s.cfg.Update.Repo
 	}
 
-	check, err := CheckUpdate(r.Context(), repo, Version)
+	res, err := s.ApplyUpdate(r.Context(), repo)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": "检查更新失败: " + err.Error(),
-		})
-		return
-	}
-
-	if check.DownloadURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": "未找到适合当前平台的更新包下载链接: " + check.Reason,
-		})
-		return
-	}
-
-	s.logf("INFO: 开始自动更新，正在下载: %s (%s)", check.AssetName, check.DownloadURL)
-	bin, err := DownloadAndExtractAsset(r.Context(), check.DownloadURL)
-	if err != nil {
-		s.logf("ERROR: 下载/解压更新包失败: %v", err)
+		if errors.Is(err, ErrUpdateInProgress) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"error": err.Error(),
+			})
+			return
+		}
+		s.logf("ERROR: 自动更新失败: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok":    false,
-			"error": "下载/解压更新包失败: " + err.Error(),
+			"error": err.Error(),
 		})
 		return
 	}
 
-	if err := ReplaceCurrentExecutable(bin); err != nil {
-		s.logf("ERROR: 替换可执行文件失败: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"ok":    false,
-			"error": "替换可执行文件失败: " + err.Error(),
-		})
-		return
-	}
-
-	s.logf("INFO: 自动更新完成，版本已替换为 %s，准备自动重启...", check.Latest)
+	s.logf("INFO: 自动更新完成，版本已替换为 %s，准备自动重启...", res.Version)
 
 	// 异步拉起新版本进程
 	go func() {
@@ -535,10 +557,15 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		_ = RestartSelf()
 	}()
 
+	verifyTip := ""
+	if res.ChecksumVerified {
+		verifyTip = "（已通过 SHA256 校验）"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"version": check.Latest,
-		"message": fmt.Sprintf("已成功更新至 %s，网关正在自动重启...", check.Latest),
+		"ok":                true,
+		"version":           res.Version,
+		"checksum_verified": res.ChecksumVerified,
+		"message":           fmt.Sprintf("已成功更新至 %s%s，网关正在自动重启...", res.Version, verifyTip),
 	})
 }
 

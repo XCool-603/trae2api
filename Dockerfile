@@ -18,7 +18,7 @@ COPY . .
 
 # CGO_ENABLED=0 → 纯静态二进制，可以跑在 alpine 上而不需要 glibc。
 # -trimpath 去掉本机绝对路径（可复现构建）；-s -w 去符号表（体积减半）。
-ARG APP_VERSION=0.2.6
+ARG APP_VERSION=0.2.7
 RUN CGO_ENABLED=0 GOOS=linux go build \
       -trimpath -ldflags "-s -w -X trae2api/internal/server.Version=${APP_VERSION}" \
       -o /out/trae2api ./cmd/trae2api
@@ -60,7 +60,7 @@ RUN set -eux; \
       GROUP_NAME="$(awk -F: -v gid="${APP_GID}" '$3 == gid { print $1 }' /etc/group)"; \
       adduser -u "${APP_UID}" -D -G "${GROUP_NAME}" -h /app -s /sbin/nologin trae2api; \
     fi; \
-    mkdir -p /app/data /trae; \
+    mkdir -p /app/bin /app/data /app/data/bin /trae; \
     chown -R "${APP_UID}:${APP_GID}" /app /trae
 
 WORKDIR /app
@@ -68,7 +68,14 @@ WORKDIR /app
 # 数据目录与挂载点已在上面那条 RUN 里建好并 chown 过了。
 # 这里只拷产物与配置 —— 用**数字 ID** 而不是用户名：
 # 撞号复用的场景下那个用户不叫 trae2api，写死名字会失败。
-COPY --from=build --chown=${APP_UID}:${APP_GID} /out/trae2api /usr/local/bin/trae2api
+#
+# 把二进制放在 /app/bin（归非 root 用户所有），同时保留 /usr/local/bin/trae2api 软链：
+# 这样即使在 Docker 容器内也能支持 Web 控制台一键热更新并落盘到 /app/data/bin。
+COPY --from=build --chown=${APP_UID}:${APP_GID} /out/trae2api /app/bin/trae2api
+RUN ln -sf /app/bin/trae2api /usr/local/bin/trae2api
+
+COPY --chmod=755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh
 
 # 容器专用默认配置：listen 必须是 0.0.0.0（127.0.0.1 在容器里无法被外部访问），
 # 且账号必须显式给 storage_path（容器里没有 %APPDATA%，自动探测必然失败）。
@@ -78,11 +85,14 @@ COPY --chown=${APP_UID}:${APP_GID} docker/config.docker.json /app/config.json
 #
 # 注意每条检查各自能证明什么（别自欺）：
 #   - test -x：二进制确实装上了且有执行位（Windows 宿主上 COPY 丢执行位是常见坑）。
-#   - stat 属主断言：/app/data 的属主确实是 ${APP_UID}:${APP_GID} —— **这条才是关键**。
+#   - stat 属主断言：/app/data 与 /app/bin 的属主确实是 ${APP_UID}:${APP_GID} —— **这条才是关键**。
 #     命名卷首次创建时会继承挂载点的属主，属主错了非 root 进程就写不进去。
 #   - 刻意**不**写 `test -w /app/data`：这里还是 root，root 对任何目录都可写，
 #     那条检查恒真、证明不了任何事。（运行期可写性由程序启动时自己探测并告警。）
-RUN test -x /usr/local/bin/trae2api \
+RUN test -x /app/bin/trae2api \
+ && test -x /usr/local/bin/trae2api \
+ && test -x /usr/local/bin/docker-entrypoint.sh \
+ && test "$(stat -c '%u:%g' /app/bin)" = "${APP_UID}:${APP_GID}" \
  && test "$(stat -c '%u:%g' /app/data)" = "${APP_UID}:${APP_GID}" \
  && test "$(stat -c '%u:%g' /trae)" = "${APP_UID}:${APP_GID}"
 
@@ -95,5 +105,5 @@ EXPOSE 7870
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD wget -qO- http://127.0.0.1:7870/healthz || exit 1
 
-ENTRYPOINT ["/usr/local/bin/trae2api"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve", "-config", "/app/config.json"]
