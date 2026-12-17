@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,5 +246,71 @@ func TestWAFGateIntegration(t *testing.T) {
 	}
 	if picked != 1 {
 		t.Errorf("闸激活后应只取号 1 次（首轮），实际 %d 次", picked)
+	}
+}
+
+// TestRateShieldAndBackoff 验证多账号连续 4011 激活 IP 保护闸，连续未恢复时指数退避并在成功后清零。
+func TestRateShieldAndBackoff(t *testing.T) {
+	g := newWAFIPGate(wafIPConfig{Window: time.Minute, MinDistinctUIDs: 2, ActiveFor: 10 * time.Second})
+	now := time.Now()
+
+	// 单号 4011 不触发 IP 闸
+	if active, _ := g.NoteRateShield("u1", now); active {
+		t.Fatal("单账号 4011 不应激活 IP 保护闸")
+	}
+	// 第二个不同账号在窗内触发 4011 -> 激活（首轮 10s）
+	active, just := g.NoteRateShield("u2", now.Add(time.Second))
+	if !active || !just {
+		t.Fatal("两个不同账号连续 4011 应激活 IP 保护闸")
+	}
+	if rem := g.Remaining(now.Add(2 * time.Second)); rem <= 8*time.Second || rem > 10*time.Second {
+		t.Errorf("首轮剩余时间应约为 9s，实际 %s", rem)
+	}
+
+	// 过期后若再次连续触发且中间无成功请求 -> 指数翻倍至 20s
+	t2 := now.Add(15 * time.Second)
+	g.NoteRateShield("u1", t2)
+	active, just = g.NoteRateShield("u2", t2.Add(time.Second))
+	if !active || !just {
+		t.Fatal("第二次窗口应再次激活")
+	}
+	if rem := g.Remaining(t2.Add(time.Second)); rem < 19*time.Second || rem > 21*time.Second {
+		t.Errorf("连续未恢复时冷却应指数退避至 20s，实际 %s", rem)
+	}
+
+	// 成功请求后重置退避计数
+	g.NoteClean()
+	t3 := t2.Add(30 * time.Second)
+	g.NoteRateShield("u1", t3)
+	g.NoteRateShield("u2", t3.Add(time.Second))
+	if rem := g.Remaining(t3.Add(time.Second)); rem > 10*time.Second {
+		t.Errorf("NoteClean 后应重置回基数 10s，实际 %s", rem)
+	}
+}
+
+// TestIPShieldBlockedZeroUpstream 验证 IP 保护闸激活后，在入口直接拒绝无独立代理的渠道（零请求打上游）。
+func TestIPShieldBlockedZeroUpstream(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.wafIP = newWAFIPGate(defaultWAFIPConfig())
+	now := time.Now()
+	s.wafIP.NoteWAF("u1", now)
+	s.wafIP.NoteWAF("u2", now)
+
+	chNoProxy := &Channel{
+		Realm:    "trae",
+		accounts: map[string]*pool.Account{"u1": {UID: "u1"}},
+	}
+	sec, msg, blocked := s.ipShieldBlocked(chNoProxy)
+	if !blocked || sec <= 0 || !strings.Contains(msg, "IP 保护") {
+		t.Fatalf("期望拦截无代理渠道，got blocked=%v sec=%d msg=%q", blocked, sec, msg)
+	}
+
+	// 存在独立代理账号时不整段拦死，允许走独立代理账号
+	chWithProxy := &Channel{
+		Realm:    "trae",
+		accounts: map[string]*pool.Account{"u1": {UID: "u1", Proxy: "socks5://127.0.0.1:1080"}},
+	}
+	if _, _, blocked := s.ipShieldBlocked(chWithProxy); blocked {
+		t.Error("存在独立代理账号的渠道不应被共享 IP 闸一刀切拦截")
 	}
 }

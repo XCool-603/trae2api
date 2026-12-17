@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -479,20 +480,36 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 请求进入前先检查 IP 保护闸：若已激活且无独立代理账号，立刻返回 429 + Retry-After，
+	// **零请求打上游**，让已被封/限流的出口 IP 尽快冷却恢复。
+	if sec, msg, blocked := s.ipShieldBlocked(ch); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(sec))
+		st.markFailed()
+		writeOpenAIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", msg)
+		return
+	}
+
 	// 选号 + 轮换：最多尝试 effectiveMaxRotate 个账号（首个失败则换号重试）。
 	tried := map[string]bool{}
+	realmRateCount := map[string]int{}
+	blockedRealms := map[string]bool{}
 	var lastErr error
 	degradedTried := false
 	maxAttempts := s.effectiveMaxRotate()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		// WAF IP 级闸：已激活时**不再尝试下一个账号**。
-		//
-		// 为什么：IP 被封时逐个换号是反效果的 —— 每换一个号就多打一次上游，
-		// 把请求量放大到已被封的来源 IP 上，只会延长封禁窗口。
-		// 注意判定放在**取号之前**（workbuddy2api 的经验：判定要在退避/取号之前，
-		// 否则本轮仍会多打一次）。
-		if attempt > 0 && s.wafIP != nil && s.wafIP.Active(time.Now()) {
-			s.logf("WARN: WAF IP 级闸激活中，终止本轮轮转（已试 %d 个账号，不再放大请求量）", attempt)
+		if blockedRealms[realmKey] {
+			if !s.canFailoverToOtherRealm(realmKey, bareModel, tried, blockedRealms) {
+				break
+			}
+			if alt, ok := s.otherRealmChannel(realmKey); ok && alt != nil {
+				ch = alt
+				realmKey = alt.Realm
+				st.setRealm(realmKey)
+				st.setCredits(s.modelCreditCost(ch, bareModel))
+			}
+		}
+		if attempt > 0 && s.wafIP != nil && s.wafIP.Active(time.Now()) && !ch.HasDedicatedProxy() && !s.canFailoverToOtherRealm(realmKey, bareModel, tried, blockedRealms) {
+			s.logf("WARN: WAF/IP 保护闸激活中，终止本轮轮转（已试 %d 个账号，不再放大请求量）", attempt)
 			break
 		}
 
@@ -559,19 +576,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 		if err == nil {
 			s.pool.NoteSuccess(acct.UID)
+			if s.wafIP != nil {
+				s.wafIP.NoteClean()
+			}
 			return
 		}
 		st.markFailed()
 		lastErr = err
 
-		// WAF 拦截：先更新 IP 级闸，再走常规冷却处置（两者独立，见 wafip.go 注释）
-		if isWAFBlock(err) && s.wafIP != nil {
-			active, justActivated := s.wafIP.NoteWAF(acct.UID, time.Now())
-			if justActivated {
-				s.logf("WARN: WAF IP 级闸已激活（%s）—— 短窗口内多个不同账号被拦截，"+
-					"问题在上游按来源 IP 拦截而非账号；本轮不再换号重试", s.wafIP.Status()["last_reason"])
-			}
-			_ = active
+		if s.recordIPBlock(acct, realmKey, err, realmRateCount) {
+			blockedRealms[realmKey] = true
 		}
 
 		s.noteFailure(ch, acct, bareModel, err)
@@ -1214,6 +1228,7 @@ func writeTraeError(w http.ResponseWriter, err error) {
 
 // writeOpenAIError 输出 OpenAI 风格的错误信封。
 func writeOpenAIError(w http.ResponseWriter, status int, code, msg string) {
+	setRetryAfterIfNeeded(w, status)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{

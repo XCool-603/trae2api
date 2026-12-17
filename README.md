@@ -346,7 +346,7 @@ POST /trae/api/v2/pay/ide_user_ent_usage      → {usage_summary:{consumed_amoun
     "breaker_cooldown": "30m",
     "idle_weight_per_hour": 0.5,  // 空闲补偿：每空闲 1 小时 +0.5 权重
     "idle_weight_max": 5.0,
-    "pick_gap": "100ms"           // 选号最小间隔，防惊群
+    "pick_gap": "300ms"           // 选号最小间隔，防惊群与高频打上游封 IP
   },
 
   "cooldown": {

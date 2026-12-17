@@ -269,12 +269,12 @@ func Default() *Config {
 		Listen:  "127.0.0.1:7870",
 		DataDir: "./data",
 	}
-	c.Pool.MaxInFlight = 8
+	c.Pool.MaxInFlight = 3
 	c.Pool.BreakerThreshold = 3
 	c.Pool.BreakerCooldown = "30m"
 	c.Pool.IdleWeightPerHour = 0.5
 	c.Pool.IdleWeightMax = 5.0
-	c.Pool.PickGap = "0s"
+	c.Pool.PickGap = "300ms"
 	c.Cooldown.SoftRate = "60s"
 	c.Cooldown.SoftRateMax = "2h"
 	c.Cooldown.ModelCooldown = "600s"
@@ -524,13 +524,13 @@ func (c *Config) ModelCooldownDur() (time.Duration, error) {
 	return c.dur(c.Cooldown.ModelCooldown, "600s", "cooldown.model_cooldown")
 }
 
-// PickGapDur 选号最小间隔（防惊群）。0 或空表示不设间隔（降低延迟）。
+// PickGapDur 选号最小间隔（防惊群与高频打上游封 IP）。0 显式禁用，空字符串默认 300ms。
 func (c *Config) PickGapDur() (time.Duration, error) {
 	v := strings.TrimSpace(c.Pool.PickGap)
-	if v == "" || v == "0" || v == "0s" || v == "0ms" {
+	if v == "0" || v == "0s" || v == "0ms" {
 		return 0, nil
 	}
-	return c.dur(c.Pool.PickGap, "0s", "pool.pick_gap")
+	return c.dur(c.Pool.PickGap, "300ms", "pool.pick_gap")
 }
 
 // StickyTTL 会话粘性有效期。

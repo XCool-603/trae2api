@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"trae2api/internal/realm"
@@ -144,13 +145,34 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if caller != nil && caller.Role != usermgr.RoleAdmin {
 		owners = []string{"", caller.Username, caller.ID}
 	}
+	if sec, msg, blocked := s.ipShieldBlocked(ch); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(sec))
+		st.markFailed()
+		writeAnthropicError(w, http.StatusTooManyRequests, "rate_limit_error", msg)
+		return
+	}
+
 	tried := map[string]bool{}
+	realmRateCount := map[string]int{}
+	blockedRealms := map[string]bool{}
 
 	var lastErr error
 	maxAttempts := s.effectiveMaxRotate()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if attempt > 0 && s.wafIP != nil && s.wafIP.Active(time.Now()) {
-			s.logf("WARN: WAF IP 级闸激活中，终止本轮轮转（已试 %d 个账号，不再放大请求量）", attempt)
+		if blockedRealms[realmKey] {
+			if !s.canFailoverToOtherRealm(realmKey, bareModel, tried, blockedRealms) {
+				break
+			}
+			if alt, ok := s.otherRealmChannel(realmKey); ok && alt != nil {
+				ch = alt
+				realmKey = alt.Realm
+				st.setRealm(realmKey)
+				cost = s.modelCreditCost(ch, bareModel)
+				st.setCredits(cost)
+			}
+		}
+		if attempt > 0 && s.wafIP != nil && s.wafIP.Active(time.Now()) && !ch.HasDedicatedProxy() && !s.canFailoverToOtherRealm(realmKey, bareModel, tried, blockedRealms) {
+			s.logf("WARN: WAF/IP 保护闸激活中，终止本轮轮转（已试 %d 个账号，不再放大请求量）", attempt)
 			break
 		}
 		var newCh *Channel
@@ -187,14 +209,14 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		s.pool.Release(acct.UID)
 		if runErr == nil {
 			s.pool.NoteSuccess(acct.UID)
+			if s.wafIP != nil {
+				s.wafIP.NoteClean()
+			}
 			return
 		}
 		lastErr = runErr
-		if isWAFBlock(runErr) && s.wafIP != nil {
-			if _, justActivated := s.wafIP.NoteWAF(acct.UID, time.Now()); justActivated {
-				s.logf("WARN: WAF IP 级闸已激活（%s）—— 问题在上游按来源 IP 拦截而非账号；本轮不再换号重试",
-					s.wafIP.Status()["last_reason"])
-			}
+		if s.recordIPBlock(acct, realmKey, runErr, realmRateCount) {
+			blockedRealms[realmKey] = true
 		}
 		s.noteFailure(ch, acct, bareModel, runErr)
 		if errors.Is(runErr, errAlreadyStreaming) {
@@ -503,6 +525,7 @@ func (s *Server) runAnthropicStream(w http.ResponseWriter, ctx context.Context, 
 }
 
 func writeAnthropicError(w http.ResponseWriter, status int, errType, msg string) {
+	setRetryAfterIfNeeded(w, status)
 	writeJSON(w, status, map[string]any{
 		"type": "error",
 		"error": map[string]any{

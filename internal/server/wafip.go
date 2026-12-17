@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"trae2api/internal/pool"
 	"trae2api/internal/traectl"
 )
 
@@ -32,10 +33,14 @@ type wafIPGate struct {
 	mu  sync.Mutex
 	cfg wafIPConfig
 
-	// events 是窗口内的 WAF 事件（惰性清理，不启动定时器）。
+	// events 是窗口内的 WAF (403) 事件（惰性清理，不启动定时器）。
 	events []wafEvent
+	// rateEvents 是窗口内的多账号 4011/429 限流风暴事件。
+	rateEvents []wafEvent
 	// activeUntil 闸的激活截止时间；零值表示未激活。
 	activeUntil time.Time
+	// streak 连续未恢复即再次激活的次数，用于指数拉长 IP 保护冷却（防 60s 反复撞封禁）。
+	streak int
 	// lastReason 最近一次激活的原因（供诊断）。
 	lastReason string
 	// activations 累计激活次数（供诊断）。
@@ -86,59 +91,103 @@ func newWAFIPGate(cfg wafIPConfig) *wafIPGate {
 
 // Active 报告闸当前是否处于激活状态（顺带清理过期事件）。
 func (g *wafIPGate) Active(now time.Time) bool {
+	return g.Remaining(now) > 0
+}
+
+// Remaining 返回当前 IP 保护闸剩余冷却时长；未激活返回 0。
+func (g *wafIPGate) Remaining(now time.Time) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.trimLocked(now)
-	return now.Before(g.activeUntil)
+	if !now.Before(g.activeUntil) {
+		return 0
+	}
+	return g.activeUntil.Sub(now)
+}
+
+// NoteClean 在上游请求成功时调用，清零连续激活退避计数。
+func (g *wafIPGate) NoteClean() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.streak = 0
 }
 
 // trimLocked 剔除窗口外的事件（调用方持锁）。
 func (g *wafIPGate) trimLocked(now time.Time) {
-	if len(g.events) == 0 {
-		return
-	}
 	cutoff := now.Add(-g.cfg.Window)
-	out := g.events[:0]
-	for _, e := range g.events {
+	g.events = trimEventsBefore(g.events, cutoff)
+	g.rateEvents = trimEventsBefore(g.rateEvents, cutoff)
+}
+
+func trimEventsBefore(events []wafEvent, cutoff time.Time) []wafEvent {
+	if len(events) == 0 {
+		return events
+	}
+	out := events[:0]
+	for _, e := range events {
 		if e.at.After(cutoff) {
 			out = append(out, e)
 		}
 	}
-	g.events = out
+	return out
 }
 
-// NoteWAF 记录一次 WAF 拦截。
+func (g *wafIPGate) cooldownLocked() time.Duration {
+	d := g.cfg.ActiveFor
+	const maxBackoff = 10 * time.Minute
+	for i := 1; i < g.streak && i < 5; i++ {
+		d *= 2
+		if d >= maxBackoff && maxBackoff > g.cfg.ActiveFor {
+			return maxBackoff
+		}
+	}
+	return d
+}
+
+// NoteWAF 记录一次 WAF 403 拦截。
 //
 // 返回 (闸是否激活, 是否本次刚触发激活)。
 // justActivated 用于让调用方在日志里只打一次"已激活"而不是每次 403 都打。
 func (g *wafIPGate) NoteWAF(uid string, now time.Time) (active bool, justActivated bool) {
+	return g.recordBlocked(&g.events, uid, now, "%s 内 %d 个不同账号均被 WAF 拦截")
+}
+
+// NoteRateShield 记录一次 4011/429 限流/风控响应。
+// 当短窗口内多个不同账号连续触发时激活 IP 保护闸，阻止客户端重试与号池轮转继续把出口 IP 打封。
+func (g *wafIPGate) NoteRateShield(uid string, now time.Time) (active bool, justActivated bool) {
+	return g.recordBlocked(&g.rateEvents, uid, now, "%s 内 %d 个不同账号均触发 4011 限流，已暂停上游请求保护 IP")
+}
+
+func (g *wafIPGate) recordBlocked(events *[]wafEvent, uid string, now time.Time, reasonFmt string) (active bool, justActivated bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	g.trimLocked(now)
-	g.events = append(g.events, wafEvent{uid: uid, at: now})
+	*events = append(*events, wafEvent{uid: uid, at: now})
 
-	// 已激活期内再收到 403：只续期，不重复报"刚激活"
+	// 已激活期内再收到同类拦截：按当前冷却步长续期，不重复报"刚激活"
 	if now.Before(g.activeUntil) {
-		g.activeUntil = now.Add(g.cfg.ActiveFor)
+		g.activeUntil = now.Add(g.cooldownLocked())
 		return true, false
 	}
 
 	// 统计窗口内的**不同** UID 数
 	distinct := map[string]struct{}{}
-	for _, e := range g.events {
+	for _, e := range *events {
 		distinct[e.uid] = struct{}{}
 	}
 	if len(distinct) < g.cfg.MinDistinctUIDs {
 		return false, false
 	}
 
-	// 触发激活
-	g.activeUntil = now.Add(g.cfg.ActiveFor)
-	g.lastReason = fmt.Sprintf("%s 内 %d 个不同账号均被 WAF 拦截",
-		g.cfg.Window, len(distinct))
+	// 触发激活（连续未恢复时指数拉长暂停窗口，防止 60s 到期后持续高频撞封禁）
+	// 同时清空本轮已消费的事件，避免窗口未滑完时冷却一到期就被单次事件立即复触。
+	g.streak++
+	g.activeUntil = now.Add(g.cooldownLocked())
+	g.lastReason = fmt.Sprintf(reasonFmt, g.cfg.Window, len(distinct))
 	g.activations++
 	g.lastActivatedAt = now
+	*events = nil
 	return true, true
 }
 
@@ -177,11 +226,13 @@ func (g *wafIPGate) Reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.events = nil
+	g.rateEvents = nil
+	g.streak = 0
 	g.activeUntil = time.Time{}
 	g.lastReason = ""
 }
 
-// ---- WAF 错误识别 ----
+// ---- WAF 与限流保护识别 ----
 
 // isWAFBlock 判定该错误是否属于"上游按来源 IP 拦截"。
 //
@@ -198,4 +249,108 @@ func isWAFBlock(err error) bool {
 		return ue.Status == http.StatusForbidden
 	}
 	return false
+}
+
+// isRateLimitError 判定错误是否属于上游 4011 / HTTP 429 限流/风控拒绝。
+func isRateLimitError(err error) bool {
+	var ue *traectl.UpstreamError
+	if errors.As(err, &ue) {
+		return ue.UpstreamCode() == 4011 || ue.Status == http.StatusTooManyRequests
+	}
+	return false
+}
+
+// setRetryAfterIfNeeded 为 429 / 503 响应补充标准 Retry-After 头（若尚未设置），
+// 让遵循规范的 SDK / Agent 客户端自动退避，而不是每几百毫秒重试撞封禁。
+func setRetryAfterIfNeeded(w http.ResponseWriter, status int) {
+	if w == nil || w.Header().Get("Retry-After") != "" {
+		return
+	}
+	switch status {
+	case http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", "60")
+	case http.StatusServiceUnavailable:
+		w.Header().Set("Retry-After", "30")
+	}
+}
+
+// ipShieldBlocked 在每次请求真正发往上游前检查 IP 保护闸是否已激活。
+// 激活且当前渠道不存在绑定独立代理的账号时立即快速失败，避免在封禁窗内继续发包延长封禁。
+func (s *Server) ipShieldBlocked(ch *Channel) (retryAfterSec int, msg string, blocked bool) {
+	if s.wafIP == nil {
+		return 0, "", false
+	}
+	rem := s.wafIP.Remaining(time.Now())
+	if rem <= 0 {
+		return 0, "", false
+	}
+	if ch != nil && ch.HasDedicatedProxy() {
+		return 0, "", false
+	}
+	secs := int(rem.Seconds()) + 1
+	if secs < 1 {
+		secs = 1
+	}
+	st := s.wafIP.Status()
+	reason, _ := st["last_reason"].(string)
+	if reason == "" {
+		reason = "上游连续拦截"
+	}
+	return secs, fmt.Sprintf("IP 保护冷却中（%s），已暂停向上游发起请求，请等待 %d 秒后再试或更换出口 IP 后在控制台解除 IP 闸", reason, secs), true
+}
+
+// recordIPBlock 在单次尝试失败后更新 IP 保护状态，并返回是否应停止继续在当前域内换号轮转。
+func (s *Server) recordIPBlock(acct *pool.Account, realmKey string, err error, realmRateCount map[string]int) (stopSameRealm bool) {
+	if acct == nil || err == nil {
+		return false
+	}
+	// 账号绑定了独立代理时，不代表服务器共享出口 IP 被拦
+	if acct.Proxy != "" {
+		if isRateLimitError(err) && realmRateCount != nil {
+			realmRateCount[realmKey]++
+			return realmRateCount[realmKey] >= 2
+		}
+		return false
+	}
+	if isWAFBlock(err) && s.wafIP != nil {
+		active, just := s.wafIP.NoteWAF(acct.UID, time.Now())
+		if just {
+			s.logf("WARN: WAF IP 级闸已激活（%s）—— 问题在上游按来源 IP 拦截而非账号；暂停打上游以防长期封 IP",
+				s.wafIP.Status()["last_reason"])
+		}
+		return active
+	}
+	if isRateLimitError(err) {
+		if realmRateCount != nil {
+			realmRateCount[realmKey]++
+		}
+		active := false
+		if s.wafIP != nil {
+			var just bool
+			active, just = s.wafIP.NoteRateShield(acct.UID, time.Now())
+			if just {
+				s.logf("WARN: IP 限流保护闸已激活（%s）—— 多账号连续 4011，停止轮转以免触发 IP 封禁",
+					s.wafIP.Status()["last_reason"])
+			}
+		}
+		return active || (realmRateCount != nil && realmRateCount[realmKey] >= 2)
+	}
+	return false
+}
+
+// canFailoverToOtherRealm 判断在当前域被限流/WAF 拦下后，配对域（如 trae → trae-intl）是否仍有可用健康号可试。
+func (s *Server) canFailoverToOtherRealm(realmKey, bareModel string, tried, blockedRealms map[string]bool) bool {
+	if s.cfg == nil || !s.cfg.CrossRealmFailoverOn() || s.pool == nil {
+		return false
+	}
+	alt, ok := s.otherRealmChannel(realmKey)
+	if !ok || alt == nil || blockedRealms[alt.Realm] {
+		return false
+	}
+	if s.cfg.StrictModelsOn() && alt.Catalog != nil && len(alt.Catalog.Models) > 0 {
+		if _, ok := alt.Catalog.ByID(bareModel); !ok {
+			return false
+		}
+	}
+	return s.pool.HasLiveAccounts(alt.Realm, bareModel, tried)
 }

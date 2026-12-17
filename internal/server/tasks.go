@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/http"
 	"time"
 
 	"trae2api/internal/pool"
@@ -32,6 +34,10 @@ type CheckinOutcome struct {
 // 返回每个账号的结果，便于控制台/接口展示"谁签到了、谁失败了、为什么"。
 func (s *Server) CheckinAll(ctx context.Context) []CheckinOutcome {
 	out := make([]CheckinOutcome, 0)
+	if s.wafIP != nil && s.wafIP.Active(time.Now()) {
+		log.Printf("WARN: IP 保护闸激活中，跳过本次自动签到以免继续请求上游")
+		return out
+	}
 	for _, ch := range s.channels {
 		for _, a := range ch.Accounts() {
 			oc := CheckinOutcome{UID: a.UID, Label: a.Label}
@@ -69,8 +75,12 @@ func (s *Server) CheckinAll(ctx context.Context) []CheckinOutcome {
 				oc.Status = "already"
 			}
 			// 签到后顺手刷新额度，让控制台立刻看到新余额
-			s.refreshAccountCredits(ctx, a)
+			_, _, stop := s.refreshAccountCreditsWithStop(ctx, a)
 			out = append(out, oc)
+			if stop {
+				_ = s.pool.Save()
+				return out
+			}
 		}
 	}
 	_ = s.pool.Save()
@@ -79,13 +89,28 @@ func (s *Server) CheckinAll(ctx context.Context) []CheckinOutcome {
 
 // refreshAccountCredits 刷新单账号额度并写入池（只读；失败不惩罚账号）。
 func (s *Server) refreshAccountCredits(ctx context.Context, a *pool.Account) (float64, bool) {
+	remain, ok, _ := s.refreshAccountCreditsWithStop(ctx, a)
+	return remain, ok
+}
+
+// refreshAccountCreditsWithStop 在刷额度的同时检测上游 403，返回 stop=true 通知上层立刻中止遍历其余账号。
+func (s *Server) refreshAccountCreditsWithStop(ctx context.Context, a *pool.Account) (float64, bool, bool) {
 	cctx, cancel := traectl.WithCreditsTimeout(ctx)
 	defer cancel()
 	u, err := a.Store.EntUsage(cctx)
 	if err != nil {
+		// 若后台查额度也遇到 403，立刻触发 WAF 记录并通知上层停止遍历其余账号
+		var uge *traectl.UGError
+		if errors.As(err, &uge) && uge.HTTPStatus == http.StatusForbidden {
+			if s.wafIP != nil && a.Proxy == "" {
+				s.wafIP.NoteWAF(a.UID, time.Now())
+			}
+			log.Printf("WARN: 额度查询遇到上游 403（%s），暂停继续请求上游以免延长 IP 封禁", a.UID)
+			return 0, false, true
+		}
 		// 只读接口失败不冷却账号：查不到余额不等于账号不可用。
 		log.Printf("WARN: 额度查询失败 %s: %v", a.UID, err)
-		return 0, false
+		return 0, false, false
 	}
 	remain := u.UsageSummary.Remaining()
 	// 同时记总量与"即将过期量"：
@@ -93,15 +118,24 @@ func (s *Server) refreshAccountCredits(ctx context.Context, a *pool.Account) (fl
 	//   - 过期量让权重能"优先烧快作废的额度"
 	expiring := u.SumExpiringCredits(traectl.DefaultExpiringWindow, time.Now())
 	s.pool.SetCreditsDetailed(a.UID, int64(remain), int64(u.UsageSummary.TotalAmount), expiring)
-	return remain, true
+	return remain, true, false
 }
 
 // RefreshCredits 刷新全部账号额度，返回成功数。
 func (s *Server) RefreshCredits(ctx context.Context) int {
+	if s.wafIP != nil && s.wafIP.Active(time.Now()) {
+		log.Printf("WARN: IP 保护闸激活中，跳过本次额度刷新以免继续请求上游")
+		return 0
+	}
 	ok := 0
 	for _, ch := range s.channels {
 		for _, a := range ch.Accounts() {
-			if _, good := s.refreshAccountCredits(ctx, a); good {
+			if _, good, stop := s.refreshAccountCreditsWithStop(ctx, a); stop {
+				if ok > 0 {
+					_ = s.pool.Save()
+				}
+				return ok
+			} else if good {
 				ok++
 			}
 		}

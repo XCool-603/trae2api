@@ -372,6 +372,22 @@ func (c *Channel) Account(uid string) *pool.Account {
 	return c.accounts[uid]
 }
 
+// HasDedicatedProxy 报告该渠道是否至少配置了一个带独立代理的非禁用账号。
+// 用于判断共享出口 IP 被 WAF/限流熔断时，是否还有脱离服务器共享 IP 的账号可用。
+func (c *Channel) HasDedicatedProxy() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, a := range c.accounts {
+		if a != nil && strings.TrimSpace(a.Proxy) != "" && !a.Status(time.Now()).Disabled {
+			return true
+		}
+	}
+	return false
+}
+
 // ClientFor 返回绑定到某账号凭据的协议客户端。
 func (c *Channel) ClientFor(a *pool.Account) *traectl.Client {
 	cl := *c.client
