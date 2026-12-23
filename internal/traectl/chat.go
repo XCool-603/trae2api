@@ -95,6 +95,12 @@ type ChatRequest struct {
 	Tools      []Tool
 	ToolChoice any
 	MaxTokens  int
+	// Function 指定上游的 function 池（chat_v3 / solo_work_lite / ...）。
+	//
+	// 合并「国内/国外」两域之后，一个域内有多个产品（trae-cn + solo-cn），
+	// 产品级的 function 常量不再够用 —— 每个模型自带它所属的池
+	// （Model.Function）。留空时回退到凭据所属产品的 function（旧行为）。
+	Function string
 	// SessionID 为空时自动生成；非空时用于会话粘性/上游会话关联。
 	SessionID string
 	// RequestID 为空时自动生成。
@@ -179,6 +185,15 @@ type Client struct {
 	OnRefresh func(product string, expiresAt string)
 	// Proxy 该账号专用的出站代理地址（http/https/socks5；空 = 走全局/系统代理）。
 	Proxy string
+	// AgentV3 是否优先走 agent-v3 通道（create_agent_task，默认开启）。
+	//
+	// 背景：2026-12-18 起 llm_utils_chat 对反代链路系统性返回 4011，
+	// 新版官方客户端已改走 agent-v3（见 agentv3.go 的说明）。
+	AgentV3 bool
+	// AgentV3Origin 覆盖 agent-v3 主机（默认 https://api5-normal.mchost.guru）。
+	AgentV3Origin string
+	// AgentV3BaseKey 覆盖 masticate 基础密钥（32 字节 hex）。
+	AgentV3BaseKey string
 }
 
 // ⚠️ Client **不能**持有 sync.Once / http.Client 这类带状态的字段。
@@ -285,6 +300,27 @@ func (c *Client) ensureFresh(ctx context.Context) error {
 func (c *Client) Chat(ctx context.Context, req ChatRequest, onDelta func(Delta) error) error {
 	if err := c.ensureFresh(ctx); err != nil {
 		return err
+	}
+
+	// agent-v3 优先（2026-12 起 llm_utils_chat 对反代链路 4011）。
+	// 只有「通道不可用」（4011 / 404 / 405 / 5xx）且尚未向调用方吐出任何增量时
+	// 才回退旧端点 —— 已经输出过内容再回退会把两份回复拼在一起。
+	if c.AgentV3 {
+		emitted := false
+		emit := func(d Delta) error {
+			emitted = true
+			if onDelta == nil {
+				return nil
+			}
+			return onDelta(d)
+		}
+		err := c.chatAgentV3(ctx, req, emit)
+		if err == nil {
+			return nil
+		}
+		if emitted || !agentV3Fallback(err) {
+			return err
+		}
 	}
 
 	var lastErr error
@@ -636,7 +672,7 @@ func (c *Client) buildBody(req ChatRequest) (*chatBody, error) {
 	b := &chatBody{
 		Messages:  msgs,
 		Model:     req.Model,
-		Function:  c.Store.Product.Function,
+		Function:  firstNonEmptyStr(req.Function, c.Store.Product.Function),
 		Stream:    true, // 上游恒为流式
 		RequestID: rid,
 		SessionID: sid,

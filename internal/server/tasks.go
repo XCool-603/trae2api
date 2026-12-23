@@ -118,6 +118,8 @@ func (s *Server) refreshAccountCreditsWithStop(ctx context.Context, a *pool.Acco
 	//   - 过期量让权重能"优先烧快作废的额度"
 	expiring := u.SumExpiringCredits(traectl.DefaultExpiringWindow, time.Now())
 	s.pool.SetCreditsDetailed(a.UID, int64(remain), int64(u.UsageSummary.TotalAmount), expiring)
+	// 档位（free / paid）：/v1/models 的免费模型过滤要用到。
+	s.pool.SetPlan(a.UID, u.Plan())
 	return remain, true, false
 }
 

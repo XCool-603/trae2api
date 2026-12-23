@@ -114,8 +114,9 @@ func Run(args []string) int {
 	log.Printf("  Base URL : http://%s/v1", cfg.Listen)
 	log.Printf("  控制台   : http://%s/", cfg.Listen)
 	log.Printf("  API Key  : %s", keyHint)
-	log.Printf("  模型前缀 : trae:<模型名>  (Trae CN, chat_v3)")
-	log.Printf("             solo:<模型名>  (TRAE SOLO CN, solo_work_lite)")
+	// 2026-12：trae 与 solo 合并成国内域，国际版单独一个域；只有两个前缀。
+	log.Printf("  模型前缀 : trae:<模型名>       (国内：Trae CN / TRAE SOLO CN)")
+	log.Printf("             trae-intl:<模型名>  (国外：Trae International / TRAE SOLO International)")
 	if cfg.Schedule.CheckinEnabled {
 		log.Printf("  自动签到 : 已启用，每日 %v 点", cfg.Schedule.CheckinHours)
 	} else {

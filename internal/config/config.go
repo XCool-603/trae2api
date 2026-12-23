@@ -122,6 +122,20 @@ type Config struct {
 		// CrossRealmFailover 当请求的目标版本域（如国内版 trae）全部账号不可用或额度耗尽时，
 		// 是否自动容灾切换到配对版本域（如国际版 trae-intl）的可用账号（默认 true）。
 		CrossRealmFailover *bool `json:"cross_realm_failover"`
+		// AgentV3 是否优先走 agent-v3 通道（POST /api/agent/v3/create_agent_task，默认 true）。
+		//
+		// 为什么需要：2026-12-18 起 llm_utils_chat(chat_v3) 对网关链路系统性返回
+		// 业务码 4011，而新版官方客户端已改走 agent-v3。设为 false 只走旧端点
+		// （排查/回滚用）。
+		AgentV3 *bool `json:"agent_v3"`
+		// AgentV3Host agent-v3 主机覆盖（默认 https://api5-normal.mchost.guru）。
+		AgentV3Host string `json:"agent_v3_host"`
+		// FreeModels 显式指定「免费模型」的 config_name 列表（默认空）。
+		//
+		// 用于「free 账号只列免费模型」的过滤：留空时按模型自带标记
+		//（tags 含 免费/限免/free）或 0 倍率判定（traectl.Model.IsFreeModel）。
+		// 上游没下发倍率、或者你把某个模型当免费送时，就在这里点名。
+		FreeModels []string `json:"free_models"`
 		// Proxy 全局出站代理（可选，支持 http/https/socks5，例如 "socks5://127.0.0.1:1080"）。
 		// 账号未单独配置 proxy 时默认使用此代理；留空则按环境变量系统代理。
 		Proxy string `json:"proxy"`
@@ -381,6 +395,11 @@ func (c *Config) StrictModelsOn() bool {
 // CrossRealmFailoverOn 返回当目标版本域账号耗尽时是否自动容灾切换到配对版本域（默认 true）。
 func (c *Config) CrossRealmFailoverOn() bool {
 	return c == nil || c.Trae.CrossRealmFailover == nil || *c.Trae.CrossRealmFailover
+}
+
+// AgentV3On 返回是否优先走 agent-v3 通道（默认 true）。
+func (c *Config) AgentV3On() bool {
+	return c == nil || c.Trae.AgentV3 == nil || *c.Trae.AgentV3
 }
 
 // stripBOM 去掉 UTF-8 BOM。

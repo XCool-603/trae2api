@@ -225,9 +225,9 @@ func TestConfigureIntlRequiresAllFields(t *testing.T) {
 func TestRealmOfProductIntl(t *testing.T) {
 	cases := map[string]string{
 		"trae-cn":   "trae",
-		"solo-cn":   "solo",
+		"solo-cn":   "trae",
 		"trae-intl": "trae-intl",
-		"solo-intl": "solo-intl",
+		"solo-intl": "trae-intl",
 		"unknown":   "",
 	}
 	for key, want := range cases {

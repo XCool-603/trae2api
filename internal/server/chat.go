@@ -461,6 +461,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	creq := toTraeRequest(&req, bareModel)
+	creq.Function = modelFunction(ch, bareModel)
 
 	owners := s.ownerOf(r)
 	st := newChatStat(time.Now(), req.Model, stream)
@@ -566,7 +567,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				var dre chatRequest
 				if json.Unmarshal(db, &dre) == nil {
 					s.logf("WARN: 上游 400，改用极简 system prompt 重试一次（acct=%s）", acct.UID)
-					err = s.runChat(w, r, ch, acct, toTraeRequest(&dre, bareModel),
+					dreq := toTraeRequest(&dre, bareModel)
+					dreq.Function = modelFunction(ch, bareModel)
+					err = s.runChat(w, r, ch, acct, dreq,
 						bareModel, stream, includeUsage, st)
 				}
 			}
@@ -611,11 +614,30 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		"没有可用账号：全部账号均在冷却/熔断/禁用中，或已达在途并发上限")
 }
 
+// modelFunction 返回某模型应使用的 function 池（chat_v3 / solo_work_lite / ...）。
+//
+// 合并「国内 / 国外」后一个域内有多个产品（trae-cn + solo-cn），产品级常量
+// 不再够用：目录里每个模型带着自己所属的池。目录里查不到时退回第一个产品的
+// function（保持旧行为，让上游自己报错而不是网关瞎猜）。
+func modelFunction(ch *Channel, bareModel string) string {
+	if ch != nil && ch.Catalog != nil {
+		if m, ok := ch.Catalog.ByID(bareModel); ok && m.Function != "" {
+			return m.Function
+		}
+	}
+	if ch != nil {
+		if p := ch.PrimaryProduct(); p.Key != "" {
+			return p.Function
+		}
+	}
+	return ""
+}
+
 // otherRealmChannel 在目标域完全没有渠道时，返回可兜底的另一个域。
 //
-// 配对关系：trae ↔ trae-intl、solo ↔ solo-intl（同 IsSOLO 的两个版本域）。
-// 没有配对（或配对域也没渠道）时返回 false —— 不做"随便挑一个"的兜底，
-// 那会让 trae 的请求落到 solo 的模型池上（两者的模型清单与 function 都不同）。
+// 合并后只剩两个域：trae（国内） ↔ trae-intl（国外）。
+// 「国内国外限流/账号限流要用其他的补」——目标域账号全部冷却/限流时，
+// 由 pickAccountWithFailover 调到这里切到另一个域，两边互为补位。
 func (s *Server) otherRealmChannel(realmKey string) (*Channel, bool) {
 	var altKey string
 	switch realmKey {
@@ -623,10 +645,6 @@ func (s *Server) otherRealmChannel(realmKey string) (*Channel, bool) {
 		altKey = realm.TraeIntl
 	case realm.TraeIntl:
 		altKey = realm.Trae
-	case realm.Solo:
-		altKey = realm.SoloIntl
-	case realm.SoloIntl:
-		altKey = realm.Solo
 	default:
 		return nil, false
 	}

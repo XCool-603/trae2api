@@ -106,6 +106,24 @@ func (m Model) MultiplierDisplay() string {
 	return fmt.Sprintf("%dx", m.FeeModelLevel)
 }
 
+// IsFreeModel 报告该模型是否属于「免费模型」。
+//
+// 判定（按优先级）：
+//  1. 模型自带「免费 / 限免 / free」标签；
+//  2. 上游没有对它收积分：consumption_rate 与 fee_model_level 都为 0。
+//
+// 注意：0 也可能表示「上游未下发」。所以 free 账号过滤后若一个模型都不剩，
+// 调用方应回退到不过滤（见 Channel.ModelEntriesFiltered），而不是给出空清单。
+func (m Model) IsFreeModel() bool {
+	for _, t := range m.Tags {
+		lt := strings.ToLower(strings.TrimSpace(t))
+		if strings.Contains(t, "免费") || strings.Contains(t, "限免") || lt == "free" {
+			return true
+		}
+	}
+	return m.ConsumptionRate == 0 && m.FeeModelLevel == 0
+}
+
 func formatRate(rate float64) string {
 	s := strconv.FormatFloat(rate, 'f', 2, 64)
 	s = strings.TrimRight(s, "0")

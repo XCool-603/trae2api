@@ -91,6 +91,31 @@ type EntUsage struct {
 	Packs []EntitlementPack `json:"user_entitlement_pack_list"`
 }
 
+// Plan 按权益包推断账号档位："free" / "paid"（未知时返回 ""）。
+//
+// 判据：权益包（user_entitlement_pack_list）的 display_desc。
+// 上游给免费档的包写的是「免费」（测试样例见 credits_test.go 的 TestEntUsageParsing），
+// 只要出现一个不是免费包（如「Pro 会员」「积分包」）就是付费账号；
+// 一个包都没有也按免费处理（没有付费权益）。
+//
+// 这是给 /v1/models 做「free 账号只列免费模型」用的，只读、不影响选号。
+func (u *EntUsage) Plan() string {
+	if u == nil {
+		return ""
+	}
+	if len(u.Packs) == 0 {
+		return "free"
+	}
+	for _, p := range u.Packs {
+		d := strings.ToLower(strings.TrimSpace(p.DisplayDesc))
+		if strings.Contains(p.DisplayDesc, "免费") || strings.Contains(d, "free") {
+			continue
+		}
+		return "paid"
+	}
+	return "free"
+}
+
 // SumExpiringCredits 汇总**即将过期**的额度量（`within` 内到期的权益包金额之和）。
 //
 // 用途：选号时优先消耗快过期的额度，避免白白作废（参考实现的三因子之一）。

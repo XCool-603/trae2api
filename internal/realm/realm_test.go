@@ -6,13 +6,18 @@ import "testing"
 //
 // 精确匹配是刻意的 —— 模型名前缀解析必须区分 "trae:x" 与 " trae:x"，
 // 后者是含冒号的裸模型名。
+//
+// 2026-12：solo / solo-intl 已合并进 trae / trae-intl，但仍作为别名被认
+// （旧前缀不能突然变成 400）。
 func TestKnown(t *testing.T) {
 	cases := []struct {
 		in   string
 		want bool
 	}{
 		{Trae, true},
-		{Solo, true},
+		{TraeIntl, true},
+		{Solo, true},       // 历史别名
+		{SoloIntl, true},   // 历史别名
 		{" trae", false},
 		{"trae ", false},
 		{"TRAE", false},
@@ -31,9 +36,11 @@ func TestKnown(t *testing.T) {
 func TestNormalize(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{Trae, Trae},
-		{Solo, Solo},
-		{" solo ", Solo},
-		{"", Trae}, // 空 → 默认域
+		{TraeIntl, TraeIntl},
+		{Solo, Trae},     // 别名 → 规范域
+		{SoloIntl, TraeIntl},
+		{" solo ", Trae}, // 去空白后仍按别名
+		{"", Trae},       // 空 → 默认域
 		{"unknown", Trae},
 		{"CN", Trae}, // 未知（大小写不符）→ 默认域
 	}
@@ -52,10 +59,12 @@ func TestResolveModel(t *testing.T) {
 		wantBare  string
 	}{
 		{"trae:glm-5.2", Trae, "glm-5.2"},
-		{"solo:glm-5.2", Solo, "glm-5.2"},
-		{"glm-5.2", Trae, "glm-5.2"}, // 无前缀 → 默认域
-		{"trae:", Trae, ""},          // 空前缀裸名仍剥离
-		{"solo:DeepSeek-V4-Pro-Official", Solo, "DeepSeek-V4-Pro-Official"},
+		{"trae-intl:glm-5.2", TraeIntl, "glm-5.2"},
+		{"solo:glm-5.2", Trae, "glm-5.2"},       // 历史别名 → 国内
+		{"solo-intl:glm-5.2", TraeIntl, "glm-5.2"}, // 历史别名 → 国外
+		{"glm-5.2", Trae, "glm-5.2"},             // 无前缀 → 默认域
+		{"trae:", Trae, ""},                      // 空前缀裸名仍剥离
+		{"solo:DeepSeek-V4-Pro-Official", Trae, "DeepSeek-V4-Pro-Official"},
 		{"deepseek:v3", Trae, "deepseek:v3"}, // 未登记前缀不剥离
 		{"cn:glm-5.2", Trae, "cn:glm-5.2"},   // 本项目不认 cn 域
 		{"", Trae, ""},
@@ -73,9 +82,11 @@ func TestResolveModel(t *testing.T) {
 }
 
 // TestAll 返回稳定顺序的副本，调用方修改不影响内部状态。
+//
+// 合并后只有两个规范域：trae（国内）/ trae-intl（国外）。
 func TestAll(t *testing.T) {
 	got := All()
-	want := []string{Trae, Solo, TraeIntl, SoloIntl}
+	want := []string{Trae, TraeIntl}
 	if len(got) != len(want) {
 		t.Fatalf("All() len=%d want %d", len(got), len(want))
 	}

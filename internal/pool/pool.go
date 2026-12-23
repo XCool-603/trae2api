@@ -79,6 +79,10 @@ type Account struct {
 	credits       int64
 	creditsTotal  int64 // 总额度（用于算剩余比例；0 = 未知）
 	creditsKnown  bool
+	// plan 账号档位："free" / "paid" / ""（未知）。
+	// 由 Trae 权益包推断（traectl.EntUsage.Plan），用于 /v1/models 的
+	// 「free 账号只列免费模型」过滤。只读，不参与选号。
+	plan string
 	// expiringCredits 是**即将过期**的额度量（由上游权益包的 EndTime 算出）。
 	// 用途：优先消耗快过期的额度，避免白白作废（参考实现的三因子之一）。
 	expiringCredits int64
@@ -1017,6 +1021,28 @@ func (p *Pool) SetCreditsDetailed(uid string, remain, total, expiring int64) {
 	a.creditsTotal = total
 	a.expiringCredits = expiring
 	a.creditsKnown = true
+}
+
+// SetPlan 记录账号档位（"free" / "paid"）。
+func (p *Pool) SetPlan(uid, plan string) {
+	plan = strings.TrimSpace(plan)
+	if plan == "" {
+		return
+	}
+	a := p.Get(uid)
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.plan = plan
+	a.mu.Unlock()
+}
+
+// Plan 返回账号档位（"free" / "paid" / "" 未知）。
+func (a *Account) Plan() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.plan
 }
 
 // ---- 状态快照（供 /status 与控制台）----

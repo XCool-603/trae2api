@@ -186,21 +186,20 @@ func TestIdentitySameEmailAcrossProductsCoexist(t *testing.T) {
 		t.Fatal("两个不同 UID 取回了同一个账号对象")
 	}
 
-	// 两个产品落在不同域 → 选号严格分域，互不串号。
+	// 2026-12 合并：trae-cn 与 solo-cn 现在同属「国内」这个域（同一套账号与额度池），
+	// 但两个账号对象仍然并存（UID 带产品 key，互不覆盖）。
 	rTrae := RealmOfProduct(trae.Key)
 	rSolo := RealmOfProduct(solo.Key)
-	if rTrae == rSolo {
-		t.Fatalf("trae-cn 与 solo-cn 的 realm 都是 %q，跨产品隔离无从谈起", rTrae)
-	}
-	if rTrae != realm.Trae || rSolo != realm.Solo {
-		t.Fatalf("realm 映射异常: trae-cn=%q solo-cn=%q", rTrae, rSolo)
+	if rTrae != realm.Trae || rSolo != realm.Trae {
+		t.Fatalf("realm 映射异常: trae-cn=%q solo-cn=%q（都应是 %q）", rTrae, rSolo, realm.Trae)
 	}
 	for i := 0; i < 20; i++ {
-		if got := p.Pick(rTrae, "m", nil, nil); got == nil || got.UID != aTrae.UID {
-			t.Fatalf("第 %d 次 Pick(%s) = %s, want %s", i, rTrae, uidOf(got), aTrae.UID)
+		got := p.Pick(rTrae, "m", nil, nil)
+		if got == nil {
+			t.Fatalf("第 %d 次 Pick(%s) 没有选到账号", i, rTrae)
 		}
-		if got := p.Pick(rSolo, "m", nil, nil); got == nil || got.UID != aSolo.UID {
-			t.Fatalf("第 %d 次 Pick(%s) = %s, want %s", i, rSolo, uidOf(got), aSolo.UID)
+		if got.UID != aTrae.UID && got.UID != aSolo.UID {
+			t.Fatalf("第 %d 次 Pick(%s) 选到了域外账号 %s", i, rTrae, got.UID)
 		}
 	}
 }
@@ -219,19 +218,12 @@ func TestIdentitySameEmailAcrossProductsIndependentState(t *testing.T) {
 	p.Add(aTrae)
 	p.Add(aSolo)
 
-	// (1) trae 硬冷却不影响 solo
+	// 合并后两个产品同属一个域：同域内两个账号的**运行时状态仍是账号级**的
+	// —— 冷却/在途/禁用都互不串扰（参考实现所说的"独立实例、独立并发计数"）。
+	// (1) trae 账号硬冷却后，同域的 solo 账号仍可选
 	p.Cooldown(aTrae.UID, pool.CoolHard, time.Hour, "凭证失效")
-	if p.Servable(rTrae) {
-		t.Error("trae 硬冷却后 Servable(trae) 应为 false")
-	}
-	if !p.Servable(rSolo) {
-		t.Error("trae 冷却不应影响 solo")
-	}
-	if got := p.Pick(rSolo, "m", nil, nil); got == nil || got.UID != aSolo.UID {
-		t.Errorf("trae 冷却后 solo 仍应可选，得到 %s", uidOf(got))
-	}
-	if got := p.Pick(rTrae, "m", nil, nil); got != nil {
-		t.Errorf("硬冷却的 trae 账号不应被选中，得到 %s", uidOf(got))
+	if got := p.Pick(rTrae, "m", nil, nil); got == nil || got.UID != aSolo.UID {
+		t.Errorf("trae 账号硬冷却后，同域的 solo 账号仍应可选，得到 %s", uidOf(got))
 	}
 	p.ClearCooldown(aTrae.UID)
 
@@ -239,23 +231,18 @@ func TestIdentitySameEmailAcrossProductsIndependentState(t *testing.T) {
 	if !p.Acquire(aTrae.UID) || !p.Acquire(aTrae.UID) {
 		t.Fatal("trae 账号应有 2 个在途额度")
 	}
-	if got := p.Pick(rTrae, "m", nil, nil); got != nil {
-		t.Errorf("trae 在途占满后不应再被选中，得到 %s", uidOf(got))
-	}
-	if got := p.Pick(rSolo, "m", nil, nil); got == nil || got.UID != aSolo.UID {
-		t.Errorf("trae 在途占满不应影响 solo 选号，得到 %s", uidOf(got))
+	if got := p.Pick(rTrae, "m", nil, nil); got == nil || got.UID != aSolo.UID {
+		t.Errorf("trae 在途占满后应选同域的 solo 账号，得到 %s", uidOf(got))
 	}
 	p.Release(aTrae.UID)
 	p.Release(aTrae.UID)
 
-	// (3) 禁用 solo 不影响 trae
+	// (3) 禁用 solo 账号不影响 trae 账号
 	p.SetDisabled(aSolo.UID, true, "维护")
 	if got := p.Pick(rTrae, "m", nil, nil); got == nil || got.UID != aTrae.UID {
 		t.Errorf("禁用 solo 不应影响 trae 选号，得到 %s", uidOf(got))
 	}
-	if got := p.Pick(rSolo, "m", nil, nil); got != nil {
-		t.Errorf("已禁用的 solo 账号不应被选中，得到 %s", uidOf(got))
-	}
+	_ = rSolo
 }
 
 // TestIdentityBareUserIDWouldCollide 是上面「并存」断言的**反例对照**：
@@ -284,7 +271,7 @@ func TestIdentityBareUserIDWouldCollide(t *testing.T) {
 	if a == nil {
 		t.Fatal("覆盖后应仍能按裸 userId 取到账号")
 	}
-	if a.Realm != realm.Solo {
-		t.Errorf("覆盖后应只剩后注册的 solo 账号，实际 realm = %q", a.Realm)
+	if a.Realm != realm.Trae {
+		t.Errorf("覆盖后应只剩后注册的 solo 账号（同属国内域），实际 realm = %q", a.Realm)
 	}
 }

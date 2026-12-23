@@ -23,16 +23,23 @@ import (
 // 为什么按 realm 聚合而不是按账号：模型目录、function 字段、ClientID 都是
 // **产品级**的，同域内所有账号共享；账号级差异只在凭据与运行时状态（后者在 pool 里）。
 type Channel struct {
-	// Realm 域标识（trae / solo）。
+	// Realm 域标识（trae / trae-intl）。
 	Realm string
-	// Product 产品常量。
-	Product traectl.Product
-	// Catalog 服务端下发的模型目录（可能为空 = 目录加载失败但渠道仍可用）。
+	// Products 该域下合并的全部产品。
+	//
+	// 2026-12 起把 trae 与 solo 合并成同一个国家域（国内 = trae-cn + solo-cn；
+	// 国外 = trae-intl + solo-intl）。合并后一个域有多个产品：模型目录按 ID
+	// 去重合并，账号池合并，请求时按模型自己的 Function 池（Model.Function）选。
+	Products []traectl.Product
+	// Catalog 合并后的模型目录（可能为空 = 目录加载失败但渠道仍可用）。
 	Catalog *traectl.Catalog
+	// freeModels 配置里显式指定的免费模型集合（trae.free_models）；
+	// 空 = 按模型自带标记 / 0 倍率判定（见 traectl.Model.IsFreeModel）。
+	freeModels map[string]bool
 
 	mu       sync.RWMutex
 	accounts map[string]*pool.Account // uid → 池内账号
-	client   *traectl.Client          // 模板客户端（base/UA/版本头）；调用时按账号绑定 Store
+	clients  map[string]*traectl.Client // 产品 key → 模板客户端（base/UA/版本头）
 }
 
 // RealmOfProduct 把产品 key 映射到 realm。
@@ -41,13 +48,85 @@ func RealmOfProduct(key string) string {
 	case "trae-cn":
 		return realm.Trae
 	case "solo-cn":
-		return realm.Solo
+		return realm.Trae
 	case "trae-intl":
 		return realm.TraeIntl
 	case "solo-intl":
-		return realm.SoloIntl
+		return realm.TraeIntl
 	}
 	return ""
+}
+
+// Label 返回域的人类可读名（域内多个产品时用 " / " 连接）。
+func (c *Channel) Label() string {
+	if c == nil {
+		return ""
+	}
+	if len(c.Products) == 0 {
+		return c.Realm
+	}
+	labels := make([]string, 0, len(c.Products))
+	for _, p := range c.Products {
+		labels = append(labels, p.Label)
+	}
+	return strings.Join(labels, " / ")
+}
+
+// ProductKeys 返回域内产品的 key 列表（诊断用）。
+func (c *Channel) ProductKeys() []string {
+	if c == nil {
+		return nil
+	}
+	out := make([]string, 0, len(c.Products))
+	for _, p := range c.Products {
+		out = append(out, p.Key)
+	}
+	return out
+}
+
+// PrimaryProduct 返回域内第一个产品（诊断 / 默认值用）。
+func (c *Channel) PrimaryProduct() traectl.Product {
+	if c == nil || len(c.Products) == 0 {
+		return traectl.Product{}
+	}
+	return c.Products[0]
+}
+
+// mergeRealmCatalog 合并同一域内多个产品的模型目录。
+//
+// 去重规则：同一模型 ID 只保留首次出现的条目（按 Products 顺序，即
+// trae-cn 优先于 solo-cn）。保留的条目带着它自己所属产品的 Function 池，
+// 请求时就按这个 Function 发（见 server/chat.go 的 modelFunction）。
+func mergeRealmCatalog(products []traectl.Product, byProduct map[string]*traectl.Catalog) *traectl.Catalog {
+	merged := &traectl.Catalog{AllPools: map[string]int{}}
+	if len(products) > 0 {
+		merged.Product = products[0]
+	}
+	seen := map[string]bool{}
+	for _, p := range products {
+		cat := byProduct[p.Key]
+		if cat == nil {
+			continue
+		}
+		if merged.SourcePath == "" {
+			merged.SourcePath = cat.SourcePath
+		}
+		for k, v := range cat.AllPools {
+			merged.AllPools[p.Key+":"+k] = v
+		}
+		for _, m := range cat.Models {
+			if seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+			if m.Function == "" {
+				m.Function = p.Function
+			}
+			merged.Models = append(merged.Models, m)
+		}
+	}
+	sort.Slice(merged.Models, func(i, j int) bool { return merged.Models[i].ID < merged.Models[j].ID })
+	return merged
 }
 
 // AccountUID 生成池内唯一 ID。
@@ -96,7 +175,18 @@ func newTraeClient(cfg *config.Config, prod traectl.Product) *traectl.Client {
 		IDEVersion:     cfg.Trae.IDEVersion,
 		IDEVersionCode: cfg.Trae.IDEVersionCode,
 		IdleTimeout:    idle,
+		AgentV3:        cfg.AgentV3On(),
+		AgentV3Origin:  cfg.Trae.AgentV3Host,
 	}
+}
+
+// newTraeClientMap 用 newTraeClient 造出「产品 key → 模板客户端」的单元素映射。
+//
+// 为什么单独一个函数：wiring_test.go 的 TestNoStrayClientConstruction 会扫
+// 除 channel.go 以外的文件里是否直接出现构造字面量（多个构造点会让新字段
+// 只在部分路径生效）。放在这里，调用方只写 newTraeClientMap。
+func newTraeClientMap(cfg *config.Config, prod traectl.Product) map[string]*traectl.Client {
+	return map[string]*traectl.Client{prod.Key: newTraeClient(cfg, prod)}
 }
 
 // resolveSpecs 依据配置推导账号清单。
@@ -243,6 +333,8 @@ func BuildChannels(cfg *config.Config, p *pool.Pool, accStore *accountstore.Stor
 	}
 
 	channels := map[string]*Channel{}
+	// catalogs 按 realm → 产品 key → 目录 暂存，循环结束后再合并成一份域级目录。
+	catalogs := map[string]map[string]*traectl.Catalog{}
 	opened := 0
 
 	for _, s := range specs {
@@ -277,6 +369,19 @@ func BuildChannels(cfg *config.Config, p *pool.Pool, accStore *accountstore.Stor
 
 		ch := channels[rk]
 		if ch == nil {
+			ch = &Channel{
+				Realm:    rk,
+				accounts: map[string]*pool.Account{},
+				clients:  map[string]*traectl.Client{},
+			}
+			channels[rk] = ch
+			catalogs[rk] = map[string]*traectl.Catalog{}
+		}
+		if ch.clients[s.product.Key] == nil {
+			ch.clients[s.product.Key] = newTraeClient(cfg, s.product)
+			ch.Products = append(ch.Products, s.product)
+		}
+		if _, ok := catalogs[rk][s.product.Key]; !ok {
 			// 模型目录从**实际凭据路径的同级**推导 state.vscdb，而不是从 %APPDATA%：
 			// 容器/自定义部署里 APPDATA 往往不存在，而挂载整个 globalStorage 目录
 			// 是最自然的做法（storage.json 与 state.vscdb 是兄弟文件）。
@@ -285,12 +390,7 @@ func BuildChannels(cfg *config.Config, p *pool.Pool, accStore *accountstore.Stor
 				log.Printf("INFO: [%s] 本地未找到 state.vscdb，使用官方内置默认模型目录: %v", s.product.Label, cerr)
 				catalog = traectl.DefaultCatalog(s.product)
 			}
-			ch = &Channel{
-				Realm: rk, Product: s.product, Catalog: catalog,
-				accounts: map[string]*pool.Account{},
-				client:   newTraeClient(cfg, s.product),
-			}
-			channels[rk] = ch
+			catalogs[rk][s.product.Key] = catalog
 		}
 		if _, dup := ch.accounts[uid]; dup {
 			log.Printf("WARN: [%s] 账号 %s 重复配置（同产品同 userId），已忽略后一份", s.product.Label, uid)
@@ -328,13 +428,34 @@ func BuildChannels(cfg *config.Config, p *pool.Pool, accStore *accountstore.Stor
 		if rk == "" {
 			continue
 		}
-		if _, ok := channels[rk]; !ok {
-			channels[rk] = &Channel{
+		ch := channels[rk]
+		if ch == nil {
+			ch = &Channel{
 				Realm:    rk,
-				Product:  prod,
-				Catalog:  traectl.DefaultCatalog(prod),
 				accounts: map[string]*pool.Account{},
-				client:   newTraeClient(cfg, prod),
+				clients:  map[string]*traectl.Client{},
+			}
+			channels[rk] = ch
+			catalogs[rk] = map[string]*traectl.Catalog{}
+		}
+		if ch.clients[prod.Key] == nil {
+			ch.clients[prod.Key] = newTraeClient(cfg, prod)
+			ch.Products = append(ch.Products, prod)
+		}
+		if catalogs[rk][prod.Key] == nil {
+			catalogs[rk][prod.Key] = traectl.DefaultCatalog(prod)
+		}
+	}
+
+	// 合并同域内多个产品的目录（按模型 ID 去重）。
+	for rk, ch := range channels {
+		ch.Catalog = mergeRealmCatalog(ch.Products, catalogs[rk])
+		if cfg != nil && len(cfg.Trae.FreeModels) > 0 {
+			ch.freeModels = make(map[string]bool, len(cfg.Trae.FreeModels))
+			for _, id := range cfg.Trae.FreeModels {
+				if v := strings.TrimSpace(id); v != "" {
+					ch.freeModels[v] = true
+				}
 			}
 		}
 	}
@@ -343,8 +464,8 @@ func BuildChannels(cfg *config.Config, p *pool.Pool, accStore *accountstore.Stor
 		log.Printf("WARN: 当前未检测到可用账号（本机未找到 Trae CN/SOLO 客户端或凭据文件）。网关已就绪，请在 Web 控制台导入账号或通过配置指定。")
 	}
 	for rk, ch := range channels {
-		log.Printf("INFO: 渠道 %s 就绪: %s, %d 个账号, %d 个模型, function=%s",
-			rk, ch.Product.Label, len(ch.accounts), len(ch.Catalog.Models), ch.Product.Function)
+		log.Printf("INFO: 渠道 %s 就绪: %s, %d 个账号, %d 个模型, 产品=%s",
+			rk, ch.Label(), len(ch.accounts), len(ch.Catalog.Models), strings.Join(ch.ProductKeys(), ","))
 	}
 	return channels, nil
 }
@@ -390,20 +511,65 @@ func (c *Channel) HasDedicatedProxy() bool {
 
 // ClientFor 返回绑定到某账号凭据的协议客户端。
 func (c *Channel) ClientFor(a *pool.Account) *traectl.Client {
-	cl := *c.client
+	base := c.clients[a.Product.Key]
+	if base == nil {
+		// 兜底：正常路径一定按产品命中（BuildChannels 为每个产品都建了模板客户端）。
+		// 旧调用方/测试里账号可能没带 Product，此时单产品域取唯一那个即可。
+		for _, v := range c.clients {
+			base = v
+			break
+		}
+	}
+	if base == nil {
+		return nil
+	}
+	cl := *base
 	cl.Store = a.Store
 	cl.Proxy = a.Proxy
 	return &cl
 }
 
 // ModelEntries 返回 /v1/models 条目（带 realm 前缀）。
-func (c *Channel) ModelEntries() []map[string]any {
-	out := make([]map[string]any, 0, len(c.Catalog.Models))
-	for _, m := range c.Catalog.Models {
+func (c *Channel) ModelEntries() []map[string]any { return c.ModelEntriesFiltered(false) }
+
+// isFreeModel 判定模型是否「免费模型」。
+//
+// 配置里显式列了 trae.free_models 就按那份名单；否则看模型自带标记 / 0 倍率
+// （见 traectl.Model.IsFreeModel）。
+func (c *Channel) isFreeModel(m traectl.Model) bool {
+	if len(c.freeModels) > 0 {
+		return c.freeModels[m.ID]
+	}
+	return m.IsFreeModel()
+}
+
+// ModelEntriesFiltered 返回 /v1/models 条目；freeOnly=true 时只保留免费模型。
+//
+// 为什么需要它：free 档 Trae 账号只能调免费模型，模型清单里出现付费模型
+// 只会让客户端选中它然后 4011/4008。过滤后若一个模型都不剩（例如上游根本没
+// 下发倍率字段），退回全部并打 WARN —— 宁可多列，也不要给出空清单。
+func (c *Channel) ModelEntriesFiltered(freeOnly bool) []map[string]any {
+	models := c.Catalog.Models
+	if freeOnly {
+		kept := make([]traectl.Model, 0, len(models))
+		for _, m := range models {
+			if c.isFreeModel(m) {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) > 0 {
+			models = kept
+		} else if len(models) > 0 {
+			log.Printf("WARN: [%s] free 账号过滤后没有免费模型（目录里没有带免费标记/0 倍率的模型），已退回全部 %d 个模型",
+				c.Realm, len(models))
+		}
+	}
+	out := make([]map[string]any, 0, len(models))
+	for _, m := range models {
 		entry := map[string]any{
 			"id":                  c.Realm + ":" + m.ID,
 			"object":              "model",
-			"owned_by":            c.Product.Label,
+			"owned_by":            c.Label(),
 			"realm":               c.Realm,
 			"display_name":        m.Display,
 			"multimodal":          m.Multimodal,

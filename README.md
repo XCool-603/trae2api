@@ -2,6 +2,29 @@
 
 把 **Trae CN** 与 **TRAE SOLO CN** 的订阅额度，转成标准 **OpenAI 兼容 API** 的本地网关。
 
+## 2026-12 变更（v0.3）
+
+1. **新增 agent-v3 通道（默认开启）**：`POST /api/agent/v3/create_agent_task`。
+   2026-12-18 起 `llm_utils_chat`(chat_v3) 对网关链路系统性返回业务码 **4011**，
+   新版官方客户端已改走 agent-v3 —— 请求体做 masticate 加密
+   （`key = BASE_KEY 前 8 字节 XOR x-request-pin`，AES-256-GCM，AAD=`x-requested-at`），
+   工具走 `mcp_tool_list`（模型回 `run_mcp`，网关还原成 OpenAI 的 tool_calls），
+   SSE 事件名是 `output / thought / tool_call / token_usage / turn_completion`。
+   开关：`trae.agent_v3`（默认 `true`，设 `false` 回退旧的 llm_utils_chat）；
+   主机：`trae.agent_v3_host`（默认 `https://api5-normal.mchost.guru`）。
+2. **域合并：国内 `trae` / 国外 `trae-intl` 两个域**（原来的 `solo` / `solo-intl` 并入）。
+   同一个域内的 trae 与 solo 本就是同一套账号、同一个额度池、同一台上游主机，
+   只是模型池（function）不同。合并后：模型目录按 ID 去重合并、账号池合并，
+   请求时按**模型自己所属的 function 池**（目录里的 `function` 字段）发。
+   旧的 `solo:` / `solo-intl:` 前缀仍可解析（当作别名），但 `/v1/models` 只列两个域。
+3. **`/v1/models` 按账号档位过滤**：账号是 free 档（Trae 权益包只有「免费」）时
+   只列免费模型；有付费账号时列全部。档位来自 `ide_user_ent_usage` 的权益包
+   （`display_desc`），由后台额度刷新写入；还没刷到档位时不过滤。
+   免费模型判定：`tags` 含 免费/限免/free，或 `consumption_rate` 与 `fee_model_level`
+   都为 0；也可用 `trae.free_models` 显式点名。过滤后若为空会自动退回全部并打 WARN。
+4. **国内 ↔ 国外互为补位**：某个域账号全在冷却/限流时，自动切到另一个域
+   （`trae.cross_realm_failover`，默认开）。
+
 ### 核心
 
 - **零第三方依赖**：只用 Go 标准库（连 SQLite 读取、PDF 解析都是自实现的）

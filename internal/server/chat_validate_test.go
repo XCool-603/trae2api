@@ -53,7 +53,7 @@ func TestUnknownRealmPrefixRejected(t *testing.T) {
 			t.Errorf("错误码应为 unknown_realm: %s", w.Body.String())
 		}
 		// 错误信息要给出可用前缀，便于用户改正
-		if !strings.Contains(w.Body.String(), "trae") || !strings.Contains(w.Body.String(), "solo") {
+		if !strings.Contains(w.Body.String(), "trae") || !strings.Contains(w.Body.String(), "trae-intl") {
 			t.Errorf("错误信息应列出可用域: %s", w.Body.String())
 		}
 	}

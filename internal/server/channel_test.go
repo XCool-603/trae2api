@@ -93,7 +93,7 @@ func TestBuildChannelsAndHandleModels(t *testing.T) {
 			foundRealms[r] = true
 		}
 	}
-	for _, rk := range []string{realm.Trae, realm.Solo, realm.TraeIntl, realm.SoloIntl} {
+	for _, rk := range []string{realm.Trae, realm.TraeIntl} {
 		if !foundRealms[rk] {
 			t.Errorf("realm %q not found in /v1/models output", rk)
 		}

@@ -46,8 +46,8 @@ func (s *Server) handlePortalStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		chList = append(chList, map[string]any{
 			"realm":    rk,
-			"label":    ch.Product.Label,
-			"function": ch.Product.Function,
+			"label":    ch.Label(),
+			"products": ch.ProductKeys(),
 			"models":   cnt,
 		})
 	}

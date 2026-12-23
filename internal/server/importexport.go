@@ -361,13 +361,46 @@ func (s *Server) registerAccount(snap *traectl.CredentialSnapshot, path string) 
 			catalog = traectl.DefaultCatalog(prod)
 		}
 		ch = &Channel{
-			Realm: rk, Product: prod, Catalog: catalog,
+			Realm:    rk,
+			Products: []traectl.Product{prod},
+			Catalog:  catalog,
 			accounts: map[string]*pool.Account{},
 			// 用统一构造函数：否则这里会漏掉 IdleTimeout 等字段
 			//（曾经就是这样 —— 运行时热导入的账号完全没有流中空闲监控）。
-			client: newTraeClient(s.cfg, prod),
+			clients: newTraeClientMap(s.cfg, prod),
 		}
 		s.channels[rk] = ch
+	}
+	// 合并域内多个产品：导入的账号可能属于本域里还没出现过的另一个产品
+	//（例如只有 trae-cn 时导入了一份 solo-cn 的快照）。
+	if ch.clients[prod.Key] == nil {
+		ch.clients[prod.Key] = newTraeClient(s.cfg, prod)
+		ch.Products = append(ch.Products, prod)
+		catalog, cerr := traectl.LoadCatalog(prod, traectl.StateDBPathBeside(path))
+		if cerr != nil {
+			catalog = traectl.DefaultCatalog(prod)
+		}
+		// 把新产品的模型并入域目录（按 ID 去重，保留已有条目）。
+		if ch.Catalog == nil {
+			ch.Catalog = catalog
+		} else {
+			seen := map[string]bool{}
+			for _, m := range ch.Catalog.Models {
+				seen[m.ID] = true
+			}
+			for _, m := range catalog.Models {
+				if seen[m.ID] {
+					continue
+				}
+				if m.Function == "" {
+					m.Function = prod.Function
+				}
+				ch.Catalog.Models = append(ch.Catalog.Models, m)
+			}
+			sort.Slice(ch.Catalog.Models, func(i, j int) bool {
+				return ch.Catalog.Models[i].ID < ch.Catalog.Models[j].ID
+			})
+		}
 	}
 	if ch.Account(uid) != nil {
 		// 已存在：只更新凭据（refreshToken 轮换后重新导入是常见操作）

@@ -19,7 +19,7 @@ func TestModelCreditCost(t *testing.T) {
 			{ID: "old-model", FeeModelLevel: 2},
 		},
 	}
-	ch := &Channel{Catalog: catalog, Product: prod}
+	ch := &Channel{Catalog: catalog, Products: []traectl.Product{prod}}
 	s := &Server{}
 
 	tests := []struct {

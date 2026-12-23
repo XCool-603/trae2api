@@ -97,13 +97,13 @@ func TestAnthropicStreamingWithReasoning(t *testing.T) {
 		channels: map[string]*Channel{
 			"trae": {
 				Realm:   "trae",
-				Product: traectl.Product{Key: "trae-cn", Edition: traectl.EditionCN},
+				Products: []traectl.Product{{Key: "trae-cn", Edition: traectl.EditionCN}},
 				Catalog: &traectl.Catalog{
 					Models: []traectl.Model{
 						{ID: "claude-3-7-sonnet", ContextWindow: 200000},
 					},
 				},
-				client: &traectl.Client{Base: fakeUpstream.URL},
+				clients: map[string]*traectl.Client{"trae-cn": {Base: fakeUpstream.URL}},
 				accounts: map[string]*pool.Account{
 					acct.UID: acct,
 				},
@@ -189,13 +189,13 @@ func TestAnthropicStreamMidflightError(t *testing.T) {
 		channels: map[string]*Channel{
 			"trae": {
 				Realm:   "trae",
-				Product: traectl.Product{Key: "trae-cn", Edition: traectl.EditionCN},
+				Products: []traectl.Product{{Key: "trae-cn", Edition: traectl.EditionCN}},
 				Catalog: &traectl.Catalog{
 					Models: []traectl.Model{
 						{ID: "claude-3-5-sonnet", ContextWindow: 200000},
 					},
 				},
-				client: &traectl.Client{Base: fakeUpstream.URL},
+				clients: map[string]*traectl.Client{"trae-cn": {Base: fakeUpstream.URL}},
 				accounts: map[string]*pool.Account{
 					acct.UID: acct,
 				},
