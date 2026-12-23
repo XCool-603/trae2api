@@ -199,6 +199,7 @@ func (s *Store) postUGWithRetryDevCustom(ctx context.Context, path string, out a
 	s.mu.Lock()
 	cred := s.Cred
 	deviceID := s.DeviceID
+	machineID := s.MachineID
 	s.mu.Unlock()
 
 	host := strings.TrimRight(cred.Host, "/")
@@ -212,9 +213,8 @@ func (s *Store) postUGWithRetryDevCustom(ctx context.Context, path string, out a
 
 	devID := overrideDevID
 	if devID == "" {
-		devID = deviceID
-	}
-	if !isNumericDeviceID(devID) {
+		devID = resolveChatDeviceID(deviceID, machineID, cred.UserID)
+	} else if !isNumericDeviceID(devID) {
 		devID = randomNumericDeviceID()
 	}
 
@@ -228,8 +228,11 @@ func (s *Store) postUGWithRetryDevCustom(ctx context.Context, path string, out a
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Cloud-IDE-JWT "+cred.Token)
-	// 注意：x-device-id 必须为纯数字设备 ID。
+	// 注意：x-device-id 必须为纯数字设备 ID，并补齐客户端设备版本头以匹配官方 main.js。
 	req.Header.Set("x-device-id", devID)
+	req.Header.Set("x-device-type", "windows")
+	req.Header.Set("x-os-version", "Windows 10")
+	req.Header.Set("x-app-version", appVersion)
 	// 与 chat 保持一致的 UA：上游按 UA 做机器人识别，Go 默认 UA 会被拦。
 	req.Header.Set("User-Agent", defaultUserAgent)
 

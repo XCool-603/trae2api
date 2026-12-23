@@ -242,7 +242,7 @@ func (s *Store) Refresh(ctx context.Context) error {
 		ClientSecret: "",
 		RefreshToken: cred.RefreshToken,
 		DeviceInfo: deviceInfo{
-			DeviceID:        deviceID,
+			DeviceID:        resolveChatDeviceID(deviceID, machineID, cred.UserID),
 			MachineID:       machineID,
 			PlatformCode:    s.Product.PlatformCode,
 			DeviceType:      "PC",
@@ -271,6 +271,8 @@ func (s *Store) Refresh(ctx context.Context) error {
 	// 实测：该端点必须收到**空**的 x-cloudide-token；带旧 access token 会被
 	// 服务端判成另一条鉴权分支并返回 20405。
 	req.Header.Set("x-cloudide-token", "")
+	// 与 chat / UG 保持一致的 UA，避免 Go 默认 UA（Go-http-client/1.1）触发风控。
+	req.Header.Set("User-Agent", defaultUserAgent)
 
 	cl := s.httpClient()
 	resp, err := cl.Do(req)

@@ -100,6 +100,25 @@ func TestCheckinStatusParsing(t *testing.T) {
 	if gotUA == "" || strings.Contains(gotUA, "Go-http-client") {
 		t.Errorf("User-Agent 不应为空或 Go 默认值: %q", gotUA)
 	}
+
+	// 当 DeviceID 缺失时，UG 接口应确定性派生纯数字 ID，且不退化为 32 位 hex
+	var d1, d2 string
+	srv3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d1 == "" {
+			d1 = r.Header.Get("x-device-id")
+		} else {
+			d2 = r.Header.Get("x-device-id")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"checked_in":true,"enable":true,"code":0}`))
+	}))
+	defer srv3.Close()
+	sMissingDev := &Store{Product: Products[0], Cred: Credentials{Token: "t", UserID: "u1", Host: srv3.URL}, MachineID: "m-fixed"}
+	_, _ = sMissingDev.CheckinStatus(context.Background())
+	_, _ = sMissingDev.CheckinStatus(context.Background())
+	if !isNumericDeviceID(d1) || d1 != d2 {
+		t.Errorf("缺失 DeviceID 时应确定性派生纯数字 ID，实际 %q vs %q", d1, d2)
+	}
 }
 
 // TestCheckinStatusBusinessError 业务码非 0 应报错（而不是当成成功）。

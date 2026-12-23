@@ -359,6 +359,9 @@ func (s *Server) nextCheckinDelay() time.Duration {
 		best = now.Add(12 * time.Hour)
 	}
 	d := time.Until(best)
+	// 增加 20~140 秒随机抖动，错开整点（如 09:00:00）全网签到高峰以防触发上游 9074 限流
+	jitterSec := 20 + int(time.Now().UnixNano()&0x7fffffff)%120
+	d += time.Duration(jitterSec) * time.Second
 	if d < time.Second {
 		d = time.Second
 	}

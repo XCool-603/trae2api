@@ -32,9 +32,9 @@ func TestIsCustomModel(t *testing.T) {
 //
 // 期望的模型数量与「用 node:sqlite 直接查询后人工过滤自建渠道」的结果一致：
 // Trae CN chat_v3 18 条 → 过滤 2 条自建 → 16；
-// TRAE SOLO CN solo_work_lite 17 条 → 过滤 2 条自建 → 15。
+// TRAE SOLO CN solo_work_lite 22 条 → 过滤 2 条自建 → 20。
 func TestLoadCatalogReal(t *testing.T) {
-	wantCount := map[string]int{"trae-cn": 21, "solo-cn": 15}
+	wantCount := map[string]int{"trae-cn": 21, "solo-cn": 20}
 	tested := 0
 	for _, p := range Products {
 		dbPath, err := DefaultStateDBPath(p)
@@ -72,19 +72,19 @@ func TestLoadCatalogReal(t *testing.T) {
 					t.Errorf("模型 %q 的 Display 为空", m.ID)
 				}
 			}
-			// 逐个能力断言：glm-5.2 是两套产品都有的官方模型
-			gm, ok := cat.ByID("glm-5.2")
+			// 逐个能力断言：glm-5.3 是两套产品都有的官方模型
+			gm, ok := cat.ByID("glm-5.3")
 			if !ok {
-				t.Errorf("未找到 glm-5.2；现有：%s", strings.Join(cat.IDs(), ", "))
+				t.Errorf("未找到 glm-5.3；现有：%s", strings.Join(cat.IDs(), ", "))
 			} else {
 				if !gm.NativeFC {
-					t.Error("glm-5.2 应支持原生 function calling（实测 chat_v3 官方模型全为 true）")
+					t.Error("glm-5.3 应支持原生 function calling（实测 chat_v3 官方模型全为 true）")
 				}
 				if gm.ParallelFC {
-					t.Error("glm-5.2 不应支持并行工具调用（实测全部为 false）")
+					t.Error("glm-5.3 不应支持并行工具调用（实测全部为 false）")
 				}
 				if gm.ContextWindow <= 0 {
-					t.Errorf("glm-5.2 的 ContextWindow = %d，应 > 0", gm.ContextWindow)
+					t.Errorf("glm-5.3 的 ContextWindow = %d，应 > 0", gm.ContextWindow)
 				}
 			}
 			// 多模态模型应存在（如 kimi-k3 / Doubao 系）
