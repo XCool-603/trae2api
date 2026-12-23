@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的 tag（如 v0.2.7）；手动触发时必填"
+        description: "要发布的 tag（如 v0.2.8）；手动触发时必填"
         required: true
 
 permissions:
@@ -160,7 +160,7 @@ jobs:
             TAG="main"
             BASE_VER=$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/server/server.go | head -n1)
             SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
-            APP_VER="${BASE_VER:-0.2.7}+${SHORT_SHA}"
+            APP_VER="${BASE_VER:-0.2.8}+${SHORT_SHA}"
           fi
           # Docker 镜像仓库名称必须全部小写
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')

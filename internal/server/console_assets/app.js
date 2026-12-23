@@ -2591,7 +2591,7 @@ async function checkAppUpdate(isManual) {
       return;
     }
     hide('updateStateChecking'); show('updateStateResult');
-    setText('updateModalCurVer', d.current || '0.2.7');
+    setText('updateModalCurVer', d.current || '0.2.8');
     setText('updateModalLatestVer', d.latest || '—');
     var chkAuto = $('toggleAutoApplyUpdate');
     if (chkAuto) chkAuto.checked = !!d.auto_apply;
