@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +26,8 @@ import (
 //     这两者使用完全不同的请求体结构，强行回退会被上游以 4001 missing conversation_id 拒绝，
 //     反而覆盖掉主端点真实的 4011 限流/鉴权错误并导致池拒绝冷却；
 //   - 上游恒为流式（请求体 stream 必须为 true，非流式由网关在出口聚合）；
-//   - chat 上游**不校验设备指纹**（只有 OAuth 续期严格校验）。
+//   - chat 上游**要求纯数字 x-device-id**（Store.DeviceID，来自 storage.json 的
+//     iCubeAuthInfo://icube-dc:<数字>；若传 32 位 hex 派生值会被上游风控以误导性的 4011 拒绝）。
 const (
 	// DefaultChatBase CN 区 chat 上游 base。
 	DefaultChatBase = "https://trae-api-cn.mchost.guru"
@@ -342,12 +343,12 @@ func (c *Client) chatOnce(ctx context.Context, path string, req ChatRequest, onD
 	defer cancelReq()
 
 	do := func() (*http.Response, error) {
-		cred, machineID, _ := c.Store.Snapshot()
+		cred, machineID, devID := c.Store.Snapshot()
 		httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.base()+path, bytes.NewReader(payload))
 		if err != nil {
 			return nil, fmt.Errorf("traectl: 构造 chat 请求: %w", err)
 		}
-		for k, v := range c.headers(cred, machineID) {
+		for k, v := range c.headers(cred, machineID, devID) {
 			httpReq.Header.Set(k, v)
 		}
 		return c.client().Do(httpReq)
@@ -445,8 +446,8 @@ func truncate(s string, n int) string {
 }
 
 // headers 构造 chat 请求头。
-func (c *Client) headers(cred Credentials, machineID string) map[string]string {
-	deviceID := sha256hex(machineID)[:32]
+func (c *Client) headers(cred Credentials, machineID, deviceID string) map[string]string {
+	devID := resolveChatDeviceID(deviceID, machineID, cred.UserID)
 	ideVer := c.IDEVersion
 	if ideVer == "" {
 		ideVer = appVersion
@@ -466,7 +467,7 @@ func (c *Client) headers(cred Credentials, machineID string) map[string]string {
 		"X-Cloudide-Token":     cred.Token,
 		"x-uid":                cred.UserID,
 		"x-app-id":             chatAppID,
-		"x-device-id":          deviceID,
+		"x-device-id":          devID,
 		"x-machine-id":         machineID,
 		"x-request-id":         newUUID(),
 		"x-ide-version":        ideVer,
@@ -478,6 +479,23 @@ func (c *Client) headers(cred Credentials, machineID string) map[string]string {
 		"Content-Type":         "application/json",
 		"Accept":               "text/event-stream",
 	}
+}
+
+// resolveChatDeviceID 返回 chat 请求头使用的纯数字 x-device-id。
+// 优先使用客户端/快照里解析出的真实数字 Store.DeviceID；仅当缺失或非数字时，
+// 按 machineID/userID 确定性派生一个 16 位纯数字（避免传 32 位 hex 触发上游 4011）。
+func resolveChatDeviceID(deviceID, machineID, userID string) string {
+	trimmed := strings.TrimSpace(deviceID)
+	if isNumericDeviceID(trimmed) {
+		return trimmed
+	}
+	seed := strings.TrimSpace(machineID)
+	if seed == "" {
+		seed = strings.TrimSpace(userID)
+	}
+	sum := sha256.Sum256([]byte(seed))
+	v := binary.BigEndian.Uint64(sum[:8])
+	return fmt.Sprintf("%d", v%9000000000000000+1000000000000000)
 }
 
 // traeMessage 是发给上游的消息结构。
@@ -935,12 +953,6 @@ func (c *Client) Aggregate(ctx context.Context, req ChatRequest) (*Aggregated, e
 		agg.ToolCalls = append(agg.ToolCalls, *byIndex[i])
 	}
 	return agg, nil
-}
-
-// sha256hex 返回 SHA-256 的 hex。
-func sha256hex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
 }
 
 // newUUID 生成 RFC 4122 v4 UUID（不引入第三方依赖）。

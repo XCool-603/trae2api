@@ -17,7 +17,7 @@ import (
 //
 // 这些接口与 chat 走**不同的鉴权头**：chat 用 Authorization + X-Cloudide-Token
 // 且带全套指纹头；UG 接口只需 `Authorization: Cloud-IDE-JWT <token>` +
-// `x-device-id: <数字设备ID>`（注意是**数字 ID**，不是 chat 用的 sha256 派生值）。
+// `x-device-id: <数字设备ID>`。
 // 混用会 401。
 //
 // 全部端点在真实账号上实测可用（见 README「协议要点」）。
@@ -228,7 +228,7 @@ func (s *Store) postUGWithRetryDevCustom(ctx context.Context, path string, out a
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Cloud-IDE-JWT "+cred.Token)
-	// 注意：UG 接口的 x-device-id 是**数字设备 ID**，不是 chat 用的 sha256 派生值。
+	// 注意：x-device-id 必须为纯数字设备 ID。
 	req.Header.Set("x-device-id", devID)
 	// 与 chat 保持一致的 UA：上游按 UA 做机器人识别，Go 默认 UA 会被拦。
 	req.Header.Set("User-Agent", defaultUserAgent)

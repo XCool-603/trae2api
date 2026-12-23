@@ -467,11 +467,11 @@ func TestImagePart(t *testing.T) {
 	}
 }
 
-// TestHeaders 请求头：必须含 Cloud-IDE-JWT / x-app-id / 纯数字 version-code。
+// TestHeaders 请求头：必须含 Cloud-IDE-JWT / x-app-id / 纯数字 x-device-id 与 version-code。
 func TestHeaders(t *testing.T) {
 	c := &Client{Store: testStore(t, Products[0])}
-	cred, mid, _ := c.Store.Snapshot()
-	h := c.headers(cred, mid)
+	cred, mid, did := c.Store.Snapshot()
+	h := c.headers(cred, mid, did)
 	if h["Authorization"] != "Cloud-IDE-JWT test-token" {
 		t.Errorf("Authorization = %q", h["Authorization"])
 	}
@@ -481,8 +481,17 @@ func TestHeaders(t *testing.T) {
 	if h["x-app-id"] != chatAppID {
 		t.Errorf("x-app-id = %q", h["x-app-id"])
 	}
-	if len(h["x-device-id"]) != 32 {
-		t.Errorf("x-device-id 长度 = %d want 32（sha256(machineId) 前 32）", len(h["x-device-id"]))
+	if h["x-device-id"] != did {
+		t.Errorf("x-device-id = %q want Store.DeviceID %q", h["x-device-id"], did)
+	}
+	if !isNumericDeviceID(h["x-device-id"]) {
+		t.Errorf("x-device-id 必须为纯数字，得到 %q（32位 hex 会触发上游 4011）", h["x-device-id"])
+	}
+	// 当 Store.DeviceID 缺失或非数字时，确定性派生纯数字 ID
+	derived1 := c.headers(cred, mid, "")["x-device-id"]
+	derived2 := c.headers(cred, mid, "invalid-hex-dev")["x-device-id"]
+	if !isNumericDeviceID(derived1) || derived1 != derived2 {
+		t.Errorf("缺省/非法 DeviceID 应确定性派生纯数字 ID，got %q vs %q", derived1, derived2)
 	}
 	for _, r := range h["x-ide-version-code"] {
 		if r < '0' || r > '9' {
@@ -502,8 +511,8 @@ func TestHeaders(t *testing.T) {
 	}
 	// 显式覆盖必须生效
 	c2 := &Client{Store: testStore(t, Products[0]), UserAgent: "custom/1.0"}
-	cred2, mid2, _ := c2.Store.Snapshot()
-	if got := c2.headers(cred2, mid2)["User-Agent"]; got != "custom/1.0" {
+	cred2, mid2, did2 := c2.Store.Snapshot()
+	if got := c2.headers(cred2, mid2, did2)["User-Agent"]; got != "custom/1.0" {
 		t.Errorf("UserAgent 覆盖未生效: %q", got)
 	}
 }

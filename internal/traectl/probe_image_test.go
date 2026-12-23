@@ -130,7 +130,7 @@ func rawChat(t *testing.T, st *Store, cred Credentials, machineID string, body [
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, v := range c.headers(cred, machineID) {
+	for k, v := range c.headers(cred, machineID, st.DeviceID) {
 		req.Header.Set(k, v)
 	}
 	resp, err := c.client().Do(req)

@@ -1194,7 +1194,7 @@ func isClientRequestError(ue *traectl.UpstreamError) bool {
 	return false
 }
 
-const upstream4011Message = "Trae 上游限流/风控（4011）：账号已进入短时冷却。注意：即便账号未使用、仍有剩余积分，若出站 IP 为共享/海外代理 IP（如 Clash TUN 未直连 trae-api-cn.mchost.guru 或容器代理）或免费账号接口被上游全局限流，也会立即返回 4011；请确认国内域名直连并稍后重试"
+const upstream4011Message = "Trae 上游限流/风控（4011）：账号已进入短时冷却。若账号未使用、仍有积分却立即触发，请排查：1) x-device-id 是否为纯数字设备 ID；2) 宿主机/容器是否命中 trae-api-cn.mchost.guru 代理或高危机房 IP 池；3) 稍候待冷却/限流恢复后再试"
 
 // writeTraeError 把协议错误映射为 OpenAI 错误响应。
 func writeTraeError(w http.ResponseWriter, err error) {
