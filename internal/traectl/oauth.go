@@ -666,14 +666,15 @@ func localDeviceIdentity() (machineID, deviceID string) {
 	rand.Read(b)
 	machineID = hex.EncodeToString(b)
 
-	// 数字形态：用 16 位十进制随机数（与客户端 iCubeAuthInfo://icube-dc:<数字> 同形）
+	// 数字形态：生成 15 位十进制随机数（100000000000000~999999999999999），
+	// 确保低于上游风控/数值边界（实测 >= 4503599627370495 的 16 位随机 ID 会触发 chat 4011 拒绝）。
 	num := make([]byte, 8)
 	rand.Read(num)
 	var v uint64
 	for _, x := range num {
 		v = v<<8 | uint64(x)
 	}
-	return machineID, fmt.Sprintf("%d", v%9000000000000000+1000000000000000)
+	return machineID, fmt.Sprintf("%d", v%900000000000000+100000000000000)
 }
 
 func hostname() string {

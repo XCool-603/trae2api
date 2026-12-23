@@ -162,7 +162,7 @@ func randomNumericDeviceID() string {
 	if err := binary.Read(rand.Reader, binary.BigEndian, &n); err != nil {
 		n = uint64(time.Now().UnixNano())
 	}
-	return fmt.Sprintf("%016d", n%10000000000000000)
+	return fmt.Sprintf("%d", n%900000000000000+100000000000000)
 }
 
 func ugRequestBody(path string) []byte {

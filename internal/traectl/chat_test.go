@@ -487,11 +487,18 @@ func TestHeaders(t *testing.T) {
 	if !isNumericDeviceID(h["x-device-id"]) {
 		t.Errorf("x-device-id 必须为纯数字，得到 %q（32位 hex 会触发上游 4011）", h["x-device-id"])
 	}
-	// 当 Store.DeviceID 缺失或非数字时，确定性派生纯数字 ID
+	// 当 Store.DeviceID 缺失、非数字或超出安全上限 (>= 4500000000000000，如旧版 OAuth 随机 5xxx~9xxx) 时，
+	// 应确定性派生 15 位纯数字 ID（<= 999999999999999）
 	derived1 := c.headers(cred, mid, "")["x-device-id"]
 	derived2 := c.headers(cred, mid, "invalid-hex-dev")["x-device-id"]
-	if !isNumericDeviceID(derived1) || derived1 != derived2 {
-		t.Errorf("缺省/非法 DeviceID 应确定性派生纯数字 ID，got %q vs %q", derived1, derived2)
+	derived3 := c.headers(cred, mid, "9639252012822720")["x-device-id"]
+	derived4 := c.headers(cred, mid, "5482930485712345")["x-device-id"]
+	if !isNumericDeviceID(derived1) || len(derived1) != 15 || derived1 != derived2 || derived1 != derived3 || derived1 != derived4 {
+		t.Errorf("缺省/非法/越界 DeviceID 应确定性派生 15 位纯数字 ID，got %q, %q, %q, %q", derived1, derived2, derived3, derived4)
+	}
+	// 处于安全区间的真实 16 位数字 ID 必须原样保留
+	if safe := c.headers(cred, mid, "1234567890123456")["x-device-id"]; safe != "1234567890123456" {
+		t.Errorf("安全区间 16 位 DeviceID 不应被改写，got %q", safe)
 	}
 	for _, r := range h["x-ide-version-code"] {
 		if r < '0' || r > '9' {

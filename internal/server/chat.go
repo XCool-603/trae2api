@@ -1065,7 +1065,8 @@ func (s *Server) noteFailure(ch *Channel, a *pool.Account, model string, err err
 		switch {
 		case ue.UpstreamCode() == 4011 || ue.Status == http.StatusTooManyRequests:
 			d := s.pool.CooldownSoftRate(a.UID, "上游 4011 限流/风控")
-			s.logf("WARN: 账号 %s 触发上游 4011 限流/风控，冷却 %s（%s）", a.UID, d, trimForLog(ue.Body, 160))
+			devMask, devSrc := a.Store.EffectiveChatDeviceInfo()
+			s.logf("WARN: 账号 %s 触发上游 4011 限流/风控，冷却 %s（dev=%s[%s], %s）", a.UID, d, devMask, devSrc, trimForLog(ue.Body, 160))
 			return
 		case ue.Status == http.StatusUnauthorized:
 			s.pool.Cooldown(a.UID, pool.CoolHard, 24*time.Hour, "凭证失效（需重新登录客户端）")

@@ -170,6 +170,9 @@ func TestDeviceIDsWellFormed(t *testing.T) {
 	if s.deviceID == "" || s.machineID == "" {
 		t.Fatal("设备标识为空")
 	}
+	if len(s.deviceID) != 15 {
+		t.Errorf("OAuth 新生成的 deviceId 应为 15 位数字（避免超出上游 4.5e15 风控边界），实际 len=%d (%q)", len(s.deviceID), s.deviceID)
+	}
 	for _, c := range s.deviceID {
 		if c < '0' || c > '9' {
 			t.Fatalf("deviceId 必须是纯数字，得到 %q", s.deviceID)

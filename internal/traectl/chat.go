@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -481,13 +482,21 @@ func (c *Client) headers(cred Credentials, machineID, deviceID string) map[strin
 	}
 }
 
-// resolveChatDeviceID 返回 chat 请求头使用的纯数字 x-device-id。
-// 优先使用客户端/快照里解析出的真实数字 Store.DeviceID；仅当缺失或非数字时，
-// 按 machineID/userID 确定性派生一个 16 位纯数字（避免传 32 位 hex 触发上游 4011）。
+// maxSafeChatDeviceID 是 Trae 上游 chat gateway 实测稳定接受的纯数字 x-device-id 上限。
+// 实测大于等于 4503599627370495（例如部分 5xxx~9xxx 开头 16 位随机设备 ID）会触发上游误导性 4011 拒绝，
+// 而真实桌面端（如 3366058269681403）及任意 15 位纯数字（100000000000000~999999999999999）均正常通过。
+const maxSafeChatDeviceID uint64 = 4499999999999999
+
+// resolveChatDeviceID 返回 chat 请求头使用的安全纯数字 x-device-id。
+// 优先使用客户端/快照里解析出的真实数字 Store.DeviceID（且需在安全区间内）；
+// 仅当缺失、非数字或超出上限（例如旧版 OAuth 随机生成的 5xxx~9xxx 16 位 ID）时，
+// 按 machineID/userID 的 SHA-256 确定性派生一个 15 位纯数字（100000000000000~999999999999999）。
 func resolveChatDeviceID(deviceID, machineID, userID string) string {
 	trimmed := strings.TrimSpace(deviceID)
 	if isNumericDeviceID(trimmed) {
-		return trimmed
+		if val, err := strconv.ParseUint(trimmed, 10, 64); err == nil && val > 0 && val <= maxSafeChatDeviceID {
+			return trimmed
+		}
 	}
 	seed := strings.TrimSpace(machineID)
 	if seed == "" {
@@ -495,7 +504,28 @@ func resolveChatDeviceID(deviceID, machineID, userID string) string {
 	}
 	sum := sha256.Sum256([]byte(seed))
 	v := binary.BigEndian.Uint64(sum[:8])
-	return fmt.Sprintf("%d", v%9000000000000000+1000000000000000)
+	return fmt.Sprintf("%d", v%900000000000000+100000000000000)
+}
+
+// EffectiveChatDeviceInfo 返回脱敏的出站 x-device-id 与来源，便于在 4011 日志中诊断。
+func (s *Store) EffectiveChatDeviceInfo() (masked string, source string) {
+	if s == nil {
+		return "-", "none"
+	}
+	cred, mid, did := s.Snapshot()
+	resolved := resolveChatDeviceID(did, mid, cred.UserID)
+	source = "derived15"
+	if resolved == strings.TrimSpace(did) && did != "" {
+		source = "store"
+	} else if strings.TrimSpace(did) != "" {
+		source = "derived15_override"
+	}
+	if len(resolved) > 8 {
+		masked = resolved[:4] + "…" + resolved[len(resolved)-4:]
+	} else {
+		masked = resolved
+	}
+	return masked, source
 }
 
 // traeMessage 是发给上游的消息结构。
