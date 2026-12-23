@@ -96,7 +96,7 @@ func TestAnthropicStreamingWithReasoning(t *testing.T) {
 		maxRotate: 1,
 		channels: map[string]*Channel{
 			"trae": {
-				Realm:   "trae",
+				Realm:    "trae",
 				Products: []traectl.Product{{Key: "trae-cn", Edition: traectl.EditionCN}},
 				Catalog: &traectl.Catalog{
 					Models: []traectl.Model{
@@ -188,7 +188,7 @@ func TestAnthropicStreamMidflightError(t *testing.T) {
 		maxRotate: 1,
 		channels: map[string]*Channel{
 			"trae": {
-				Realm:   "trae",
+				Realm:    "trae",
 				Products: []traectl.Product{{Key: "trae-cn", Edition: traectl.EditionCN}},
 				Catalog: &traectl.Catalog{
 					Models: []traectl.Model{

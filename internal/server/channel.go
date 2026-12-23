@@ -38,7 +38,7 @@ type Channel struct {
 	freeModels map[string]bool
 
 	mu       sync.RWMutex
-	accounts map[string]*pool.Account // uid → 池内账号
+	accounts map[string]*pool.Account   // uid → 池内账号
 	clients  map[string]*traectl.Client // 产品 key → 模板客户端（base/UA/版本头）
 }
 

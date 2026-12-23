@@ -16,8 +16,8 @@ func TestKnown(t *testing.T) {
 	}{
 		{Trae, true},
 		{TraeIntl, true},
-		{Solo, true},       // 历史别名
-		{SoloIntl, true},   // 历史别名
+		{Solo, true},     // 历史别名
+		{SoloIntl, true}, // 历史别名
 		{" trae", false},
 		{"trae ", false},
 		{"TRAE", false},
@@ -37,7 +37,7 @@ func TestNormalize(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{Trae, Trae},
 		{TraeIntl, TraeIntl},
-		{Solo, Trae},     // 别名 → 规范域
+		{Solo, Trae}, // 别名 → 规范域
 		{SoloIntl, TraeIntl},
 		{" solo ", Trae}, // 去空白后仍按别名
 		{"", Trae},       // 空 → 默认域
@@ -60,10 +60,10 @@ func TestResolveModel(t *testing.T) {
 	}{
 		{"trae:glm-5.2", Trae, "glm-5.2"},
 		{"trae-intl:glm-5.2", TraeIntl, "glm-5.2"},
-		{"solo:glm-5.2", Trae, "glm-5.2"},       // 历史别名 → 国内
+		{"solo:glm-5.2", Trae, "glm-5.2"},          // 历史别名 → 国内
 		{"solo-intl:glm-5.2", TraeIntl, "glm-5.2"}, // 历史别名 → 国外
-		{"glm-5.2", Trae, "glm-5.2"},             // 无前缀 → 默认域
-		{"trae:", Trae, ""},                      // 空前缀裸名仍剥离
+		{"glm-5.2", Trae, "glm-5.2"},               // 无前缀 → 默认域
+		{"trae:", Trae, ""},                        // 空前缀裸名仍剥离
 		{"solo:DeepSeek-V4-Pro-Official", Trae, "DeepSeek-V4-Pro-Official"},
 		{"deepseek:v3", Trae, "deepseek:v3"}, // 未登记前缀不剥离
 		{"cn:glm-5.2", Trae, "cn:glm-5.2"},   // 本项目不认 cn 域

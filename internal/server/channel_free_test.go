@@ -11,8 +11,8 @@ import (
 // TestModelEntriesFilteredFree 钉住「free 账号只列免费模型」的过滤逻辑。
 func TestModelEntriesFilteredFree(t *testing.T) {
 	ch := &Channel{Realm: realm.Trae, Catalog: &traectl.Catalog{Models: []traectl.Model{
-		{ID: "free-1", ConsumptionRate: 0, FeeModelLevel: 0},           // 0 倍率 → 免费
-		{ID: "paid-1", ConsumptionRate: 0.5, FeeModelLevel: 2},         // 付费
+		{ID: "free-1", ConsumptionRate: 0, FeeModelLevel: 0},                         // 0 倍率 → 免费
+		{ID: "paid-1", ConsumptionRate: 0.5, FeeModelLevel: 2},                       // 付费
 		{ID: "tagged", ConsumptionRate: 0.7, FeeModelLevel: 2, Tags: []string{"限免"}}, // 标签 → 免费
 	}}}
 
