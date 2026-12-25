@@ -1,14 +1,17 @@
-# Trae2Api —— Docker Compose 部署
+# Trae2Api —— Docker Compose 部署（默认内置 3 节点 WARP 自动代理池）
 #
-# 直接使用 docker compose，不要包一层脚本（脚本会藏掉 docker 的原始报错，
-# 也会把宿主 UID 一类环境相关的值固化进去）。
-#
-# 用法：
+# 一键启动（自动拉起 trae2api + 3 个独立 WARP 代理容器，并自动按账号均衡分配）：
 #   docker compose up -d --build
+#
+# 可选功能：
+#   - 启用内嵌 dsh 服务：docker compose --profile dsh up -d
+#   - 启用 Watchtower 自动更新：docker compose --profile auto-update up -d
+#
+# 常用命令：
 #   docker compose logs -f --tail=100
 #   docker compose down
 #
-# 前提：把 Trae 客户端的 globalStorage 目录准备好（见下方 volumes 注释）。
+# 如需国内版也走代理池，只需额外设置环境变量 TRAE2API_CN_PROXY_POOL（逗号分隔）。
 
 services:
   trae2api:
@@ -16,63 +19,128 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: "${APP_VERSION:-0.2.9}"
-        # 需要与宿主 UID 对齐时才传（绑定挂载场景）。
-        # ⚠️ 不要传 1000：alpine 里没有 1000 号用户，但很多基础镜像已占用它；
-        #    本项目默认用 10001，绑定挂载到宿主时通常也不需要改（见 README）。
-        # APP_UID: "10001"
-        # APP_GID: "10001"
+        APP_VERSION: "${APP_VERSION:-0.3.0}"
 
     # 默认使用本地构建镜像；也可使用 GHCR 预构建镜像（免去服务器编译消耗）：
     # image: ghcr.io/xcool-603/trae2api:latest
     image: trae2api:local
 
-    # 对外端口可覆盖：APP_PORT=18080 docker compose up -d
-    # 刻意避开 8080（面板/代理/测试服务都爱用它，撞车概率高）。
+    depends_on:
+      - warp-1
+      - warp-2
+      - warp-3
+
     ports:
       - "${APP_PORT:-17870}:7870"
 
     environment:
       # 签到定时任务按本地时间计算，必须给时区（镜像里已装 tzdata）
       TZ: "${TZ:-Asia/Shanghai}"
+      # 正常版本默认关闭内嵌 dsh（如需启用请使用 --profile dsh）
+      TRAE2API_EMBED_DSH: "${TRAE2API_EMBED_DSH:-0}"
+      # 全自动代理池（逗号分隔；国际版默认自动分流到内置 3 个独立 WARP 容器）
+      TRAE2API_PROXY_POOL: "${TRAE2API_PROXY_POOL:-}"
+      TRAE2API_CN_PROXY_POOL: "${TRAE2API_CN_PROXY_POOL:-}"
+      TRAE2API_INTL_PROXY_POOL: "${TRAE2API_INTL_PROXY_POOL:-socks5://warp-1:1080,socks5://warp-2:1080,socks5://warp-3:1080}"
 
     volumes:
-      # ── 凭据目录（**必须可写**）──
-      # 续期会轮换 refreshToken，网关必须能把新 token 写回 storage.json，
-      # 否则容器重启后就拿旧 refreshToken 去换、必然失败。
-      # 因此这里**不能**加 :ro。
-      #
-      # 需要挂载的文件（Windows 宿主示例，把 <用户> 换成实际用户名）：
-      #   %APPDATA%\Trae CN\User\globalStorage\        → ./secrets/trae-cn/
-      #   %APPDATA%\TRAE SOLO CN\User\globalStorage\   → ./secrets/solo-cn/
-      #
-      # 挂整个 globalStorage 目录（而不是只挂 storage.json）是有意的：
-      # 模型目录 state.vscdb 也在同一目录下，网关从凭据路径的**同级**推导它。
       - ./secrets/trae-cn:/trae/trae-cn
       - ./secrets/solo-cn:/trae/solo-cn
-
-      # ── 运行时状态（冷却/熔断快照 + 用户与 API Key）──
-      # 用命名卷而非绑定挂载：命名卷首次创建时会继承镜像里 /app/data 的属主
-      # （镜像里已 chown 给 10001），因此非 root 进程天然可写，不需要在宿主上
-      # 处理 UID 对齐问题。
       - trae2api-data:/app/data
 
     restart: unless-stopped
 
-    # 为 Watchtower 隔离标记（自动更新时只更新 Trae2Api，不干扰宿主机上其他容器）：
     labels:
       - "com.centurylinklabs.watchtower.scope=trae2api"
 
-    # 容器内 127.0.0.1 指容器自己。若将来需要访问宿主上的服务，
-    # 用 host.docker.internal 并保留下面这行（Linux 上需要它才能解析）：
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # ── 内置 3 节点独立 WARP SOCKS5 代理池（免手动安装/配置 warp-cli）──
+  # 每个容器使用独立命名卷保存各自注册身份。
+  # 建议启动后确认各容器出口 IP：
+  #   docker compose exec warp-1 curl -s --socks5-hostname 127.0.0.1:1080 https://api.ipify.org
+  warp-1:
+    image: caomingjun/warp:latest
+    restart: unless-stopped
+    device_cgroup_rules:
+      - 'c 10:200 rwm'
+    environment:
+      - WARP_SLEEP=2
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - warp-data-1:/var/lib/cloudflare-warp
+
+  warp-2:
+    image: caomingjun/warp:latest
+    restart: unless-stopped
+    device_cgroup_rules:
+      - 'c 10:200 rwm'
+    environment:
+      - WARP_SLEEP=2
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - warp-data-2:/var/lib/cloudflare-warp
+
+  warp-3:
+    image: caomingjun/warp:latest
+    restart: unless-stopped
+    device_cgroup_rules:
+      - 'c 10:200 rwm'
+    environment:
+      - WARP_SLEEP=2
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - warp-data-3:/var/lib/cloudflare-warp
+
+  # ── 可选内嵌 DSH 模式（默认不启动，避免额外开销）──
+  # 启动命令：docker compose --profile dsh up -d
+  trae2api-dsh:
+    profiles:
+      - dsh
+    image: trae2api:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP_VERSION: "${APP_VERSION:-0.3.0}"
+    depends_on:
+      - warp-1
+      - warp-2
+      - warp-3
+    ports:
+      - "${DSH_APP_PORT:-17871}:7870"
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      TRAE2API_EMBED_DSH: "1"
+      TRAE2API_PROXY_POOL: "${TRAE2API_PROXY_POOL:-}"
+      TRAE2API_CN_PROXY_POOL: "${TRAE2API_CN_PROXY_POOL:-}"
+      TRAE2API_INTL_PROXY_POOL: "${TRAE2API_INTL_PROXY_POOL:-socks5://warp-1:1080,socks5://warp-2:1080,socks5://warp-3:1080}"
+    volumes:
+      - ./secrets/trae-cn:/trae/trae-cn
+      - ./secrets/solo-cn:/trae/solo-cn
+      - trae2api-data:/app/data
+    restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
   # ── 全自动无人值守更新服务（Watchtower）──
-  # 监控 GHCR 镜像仓库，当 Trae2Api 发布新版本时自动拉取并平滑重启容器，实现零运维自动升级。
-  # 启动命令（启用自动更新）：
-  #   docker compose --profile auto-update up -d
-  # （注意：Watchtower 自动更新需配合 GHCR 镜像使用，即 image: ghcr.io/xcool-603/trae2api:latest）
+  # 启动命令：docker compose --profile auto-update up -d
   watchtower:
     image: containrrr/watchtower:latest
     container_name: trae2api-watchtower
@@ -88,3 +156,6 @@ services:
 
 volumes:
   trae2api-data: {}
+  warp-data-1: {}
+  warp-data-2: {}
+  warp-data-3: {}

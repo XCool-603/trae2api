@@ -365,7 +365,11 @@ func (e *consumedError) Unwrap() error { return e.err }
 // chatOnce 向单个端点发起请求并消费 SSE。
 // allowRefreshRetry 为 true 时，401 会续期后重试一次。
 func (c *Client) chatOnce(ctx context.Context, path string, req ChatRequest, onDelta func(Delta) error, allowRefreshRetry bool) error {
-	body, err := c.buildBody(req)
+	uploaded, err := c.uploadRequestImages(ctx, req)
+	if err != nil {
+		return err
+	}
+	body, err := c.buildBodyWithImages(req, uploaded)
 	if err != nil {
 		return err
 	}
@@ -599,8 +603,10 @@ type traePart struct {
 
 // traeImageValue 是图片片段的 value 结构（客户端的规范形态）。
 type traeImageValue struct {
-	MimeType string `json:"mimeType"`
-	Data     string `json:"data"`
+	MimeType string `json:"mimeType,omitempty"`
+	Data     string `json:"data,omitempty"`
+	URL      string `json:"url,omitempty"`
+	URI      string `json:"uri,omitempty"`
 }
 
 type traeTool struct {
@@ -633,15 +639,28 @@ type chatBody struct {
 }
 
 func (c *Client) buildBody(req ChatRequest) (*chatBody, error) {
+	return c.buildBodyWithImages(req, nil)
+}
+
+func (c *Client) buildBodyWithImages(req ChatRequest, uploaded map[string]UploadedImage) (*chatBody, error) {
 	msgs := make([]traeMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		tm := traeMessage{Role: m.Role}
 		for _, p := range m.Parts {
 			switch p.Type {
 			case "image_url":
-				// 图片：用客户端的规范形态 {type:"image_url", value:{mimeType,data}}。
-				// 转换失败时**不静默丢弃** —— 补一条文本说明，让用户在对话里
-				// 看到"这张图没被发出去"，而不是收到一个看起来正常的回答。
+				// 优先使用对象存储上传链路返回的 URI/URL；未上传时回退到内联 data URL 解析。
+				if uploaded != nil {
+					if img, ok := uploaded[strings.TrimSpace(p.ImageURL)]; ok {
+						val, _ := json.Marshal(traeImageValue{
+							MimeType: img.MimeType,
+							URL:      img.BestURL(),
+							URI:      img.URI,
+						})
+						tm.Content = append(tm.Content, traePart{Type: "image_url", Value: val})
+						continue
+					}
+				}
 				if part, ok := imagePart(p.ImageURL); ok {
 					tm.Content = append(tm.Content, part)
 				} else {

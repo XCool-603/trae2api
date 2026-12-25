@@ -253,6 +253,8 @@ func New(cfg *config.Config) (*Server, error) {
 	if cfg.SessionSticky.Enabled {
 		s.sessions = session.New(stickyTTL)
 	}
+	// 自动为未绑定代理的国际版账号均衡分配代理池（若配置了 trae.proxy_pool）
+	s.assignProxyPool()
 	// 用户与角色管理：即使没有用户文件也创建管理器（便于运行时创建首个管理员）
 	s.users = usermgr.New(cfg.UsersFile())
 	if err := s.users.Load(); err != nil {
@@ -578,12 +580,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			out = append(out, ch.ModelEntriesFiltered(freeOnly)...)
 		}
 	}
-	// 虚拟智能体模型 dsh（见 dsh.go）。
-	//
-	// 它**永远**在清单里，与"dsh 进程当前有没有在跑"无关：模型清单描述的是
-	// "这个网关提供哪些可调用的名字"，而不是"现在哪些进程活着"。
-	// 让清单随进程启停抖动，客户端缓存会跟着乱跳。
-	out = append(out, dshModelEntry())
+	// 虚拟智能体模型 dsh（见 dsh.go）。正常版本默认关闭内嵌 dsh 以避免开销，
+	// 仅在 config.json 中设 dsh.enabled=true（或环境变量 TRAE2API_EMBED_DSH=1）时暴露。
+	if s.embeddedDSHEnabled() {
+		out = append(out, dshModelEntry())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": out})
 }
 

@@ -85,7 +85,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if s.cfg == nil || !s.cfg.Trae.VisionEnabled {
 		if hasAnthropicImage(&req) {
 			writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error",
-				"当前上游不接受内联图片：Trae 的 chat 接口要求图片先上传到对象存储、再以 URI 引用，而本网关尚未实现该上传链路。已实测全部出站片段形态均被上游拒绝，仅纯文本可通。请改用文本描述，或在配置中开启 trae.vision_enabled。")
+				"当前配置已关闭图片输入（trae.vision_enabled=false）。本网关已实现 Trae 对象存储上传链路（get_resource_upload_url → PUT → commit_resource_upload_result），请在 config.json 中开启 trae.vision_enabled。")
 			return
 		}
 	}

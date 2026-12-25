@@ -39,6 +39,27 @@ func TestSingleUIDDoesNotActivate(t *testing.T) {
 	}
 }
 
+func TestRecordIPBlockIgnoresProxiedAccounts(t *testing.T) {
+	s := &Server{wafIP: testGate()}
+	counts := map[string]int{}
+	rateErr := &traectl.UpstreamError{
+		Status: http.StatusOK,
+		Body:   `{"code":4011,"message":"rate limit"}`,
+		Path:   "sse:error",
+	}
+	a1 := &pool.Account{UID: "trae-intl-1", Proxy: "socks5://127.0.0.1:1081"}
+	a2 := &pool.Account{UID: "trae-intl-2", Proxy: "socks5://127.0.0.1:1082"}
+	if s.recordIPBlock(a1, "trae-intl", rateErr, counts) {
+		t.Fatal("proxied account #1 4011 must not block the whole realm")
+	}
+	if s.recordIPBlock(a2, "trae-intl", rateErr, counts) {
+		t.Fatal("proxied account #2 4011 must not block the whole realm")
+	}
+	if s.wafIP.Active(time.Now()) {
+		t.Fatal("proxied accounts 4011 must not activate shared-IP shield")
+	}
+}
+
 // TestTwoDistinctUIDsActivate 两个**不同**账号在窗口内都对上 403 → 激活。
 func TestTwoDistinctUIDsActivate(t *testing.T) {
 	g := testGate()

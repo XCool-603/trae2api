@@ -123,6 +123,7 @@ func isCNDirectHost(host string) bool {
 		return false
 	}
 	return h == "trae-api-cn.mchost.guru" ||
+		h == "api5-normal.mchost.guru" ||
 		h == "trae.cn" ||
 		strings.HasSuffix(h, ".trae.cn") ||
 		h == "trae.com.cn" ||

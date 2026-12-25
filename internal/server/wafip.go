@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -304,12 +305,9 @@ func (s *Server) recordIPBlock(acct *pool.Account, realmKey string, err error, r
 	if acct == nil || err == nil {
 		return false
 	}
-	// 账号绑定了独立代理时，不代表服务器共享出口 IP 被拦
-	if acct.Proxy != "" {
-		if isRateLimitError(err) && realmRateCount != nil {
-			realmRateCount[realmKey]++
-			return realmRateCount[realmKey] >= 2
-		}
+	// 账号绑定了独立代理时，其 4011/403 仅代表该代理出口受限，
+	// 不代表服务器共享出口 IP 或其他使用不同代理的账号被拦 —— 绝不能因此封禁整个域。
+	if strings.TrimSpace(acct.Proxy) != "" {
 		return false
 	}
 	if isWAFBlock(err) && s.wafIP != nil {

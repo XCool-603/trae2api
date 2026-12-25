@@ -1110,9 +1110,26 @@ func dshStateHint(state string) string {
 
 // ---- HTTP 端点 ----
 
+const dshDisabledHint = "正常版本已默认关闭内嵌 dsh 以提升效率；请改用独立 DSH 插件 dsh-trae2api，或在 config.json 中设 dsh.enabled=true（或环境变量 TRAE2API_EMBED_DSH=1）启用。"
+
+func (s *Server) embeddedDSHEnabled() bool {
+	return s != nil && s.cfg != nil && s.cfg.EmbeddedDSHEnabled()
+}
+
 // handleDSHStart POST /admin/dsh/start —— 启动 dsh 网页 UI（幂等）。
 func (s *Server) handleDSHStart(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
+		return
+	}
+	if !s.embeddedDSHEnabled() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":      false,
+			"enabled": false,
+			"state":   "disabled",
+			"running": false,
+			"error":   dshDisabledHint,
+			"hint":    dshDisabledHint,
+		})
 		return
 	}
 	st, err := s.dshAgent().Start()
@@ -1129,6 +1146,16 @@ func (s *Server) handleDSHStart(w http.ResponseWriter, r *http.Request) {
 // handleDSHStop POST /admin/dsh/stop —— 优雅停止 dsh（幂等）。
 func (s *Server) handleDSHStop(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
+		return
+	}
+	if !s.embeddedDSHEnabled() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"enabled": false,
+			"state":   "disabled",
+			"running": false,
+			"hint":    dshDisabledHint,
+		})
 		return
 	}
 	st, err := s.dshAgent().Stop()
@@ -1148,6 +1175,17 @@ func (s *Server) handleDSHStop(w http.ResponseWriter, r *http.Request) {
 // 用 5xx 表达会让控制台把"没装 node"当成接口故障。
 func (s *Server) handleDSHStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
+		return
+	}
+	if !s.embeddedDSHEnabled() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"enabled":         false,
+			"state":           "disabled",
+			"running":         false,
+			"chat_forwarding": false,
+			"hint":            dshDisabledHint,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.dshAgent().Status())

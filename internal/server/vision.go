@@ -84,11 +84,9 @@ func (s *Server) rejectVisionIfUnsupported(w http.ResponseWriter, req *chatReque
 		return false
 	}
 	writeOpenAIError(w, http.StatusBadRequest, "vision_unavailable",
-		"当前上游不接受内联图片：Trae 的 chat 接口要求图片先上传到对象存储、再以 URI 引用，"+
-			"而本网关尚未实现该上传链路。"+
-			"已实测 11 种出站片段形态（含官方客户端使用的 image_url+value{mimeType,data}），"+
-			"全部被上游以业务码 4001 拒绝，仅纯文本可通。"+
-			"请改用文本描述，或把 trae.vision_enabled 设为 true 强制放行（通常仍会失败）。")
+		"当前配置已关闭图片输入（trae.vision_enabled=false）。"+
+			"上游要求图片先上传到对象存储（/api/ide/v1/get_resource_upload_url → PUT → commit_resource_upload_result）再引用 URI；"+
+			"本网关现已实现该上传链路，请在 config.json 中将 trae.vision_enabled 设为 true 启用。")
 	return true
 }
 
@@ -98,10 +96,10 @@ func (s *Server) visionStatus() map[string]any {
 	m := map[string]any{
 		"available": enabled,
 		"reason": "上游 chat 接口不接受内联图片（实测 11 种形态全部 4001）；" +
-			"官方客户端走「取上传凭证 → 上传对象存储 → 引用 URI」的链路，本网关未实现",
+			"本网关已实现「get_resource_upload_url → PUT → commit_resource_upload_result」对象存储上传链路，设为 trae.vision_enabled=true 即可开启",
 	}
 	if !enabled {
-		m["workaround"] = "用文本描述图片内容；或设 trae.vision_enabled=true 强制尝试"
+		m["workaround"] = "在 config.json 中设 trae.vision_enabled=true 开启图片上传链路"
 	}
 	return m
 }

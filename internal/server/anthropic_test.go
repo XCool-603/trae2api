@@ -40,7 +40,7 @@ func TestAnthropicVisionRejection(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for inline image, got %d, body: %s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "当前上游不接受内联图片") {
+	if !strings.Contains(w.Body.String(), "对象存储上传链路") {
 		t.Errorf("expected vision rejection error, got: %s", w.Body.String())
 	}
 }

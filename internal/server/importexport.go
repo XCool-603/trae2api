@@ -424,6 +424,7 @@ func (s *Server) registerAccount(snap *traectl.CredentialSnapshot, path string) 
 	ch.mu.Lock()
 	ch.accounts[uid] = a
 	ch.mu.Unlock()
+	s.assignProxyForAccount(a)
 	s.logf("INFO: 导入账号 %s（%s, %s）", uid, prod.Label, snap.Label)
 	return nil
 }

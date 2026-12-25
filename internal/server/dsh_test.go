@@ -98,10 +98,37 @@ func newDSHTestServer(t *testing.T) *Server {
 
 // ---- C10：dsh 出现在模型清单里 ----
 
-// TestDSHModelInModelsList 是 C10 的**单元级**证明：/v1/models 里必须有
-// id == "dsh" 的条目，且它被显式标注为 agent（不参与账号池调度）。
+func TestDSHDisabledByDefault(t *testing.T) {
+	s := newDSHTestServer(t)
+	w := httptest.NewRecorder()
+	s.handleModels(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	var resp struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v", err)
+	}
+	for _, m := range resp.Data {
+		if m["id"] == dshModelID {
+			t.Fatalf("默认配置下 /v1/models 不应包含虚拟 dsh 模型")
+		}
+	}
+
+	ws := httptest.NewRecorder()
+	s.Handler().ServeHTTP(ws, httptest.NewRequest(http.MethodGet, "/admin/dsh/status", nil))
+	if ws.Code != http.StatusOK || !strings.Contains(ws.Body.String(), `"state":"disabled"`) {
+		t.Fatalf("默认 /admin/dsh/status 应返回 disabled，实际 HTTP %d: %s", ws.Code, ws.Body.String())
+	}
+	if s.dsh != nil {
+		t.Fatalf("默认禁用时不应懒创建 dshManager / 探测 node")
+	}
+}
+
+// TestDSHModelInModelsList 是 C10 的**单元级**证明：显式开启内嵌 dsh 时，
+// /v1/models 里必须有 id == "dsh" 的条目，且它被显式标注为 agent。
 func TestDSHModelInModelsList(t *testing.T) {
 	s := newDSHTestServer(t)
+	s.cfg.DSH.Enabled = true
 	w := httptest.NewRecorder()
 	s.handleModels(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
 
@@ -294,6 +321,7 @@ func TestDSHEndpointsRegistered(t *testing.T) {
 // 用 5xx 表达会让控制台把"没装 node"误判成"接口坏了"。
 func TestDSHStatusEndpointStructured(t *testing.T) {
 	s := newDSHTestServer(t)
+	s.cfg.DSH.Enabled = true
 	h := s.Handler()
 
 	w := httptest.NewRecorder()
@@ -551,6 +579,7 @@ func TestDSHStartReportsNodeMissing(t *testing.T) {
 	t.Cleanup(func() { dshLaunchResolver = old })
 
 	s := newDSHTestServer(t)
+	s.cfg.DSH.Enabled = true
 	h := s.Handler()
 
 	w := httptest.NewRecorder()

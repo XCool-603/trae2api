@@ -160,6 +160,10 @@ func agentV3Encrypt(plain []byte, baseHex string) (body, pinHex, ts string, err 
 // 上游的 agent-v3 只有「一个 user_input」，没有 OpenAI 那种 messages 数组，
 // 所以历史对话要自己拼成可读的 transcript（参考实现的做法）。
 func flattenAgentV3(messages []ChatMessage) (prompt, system string) {
+	return flattenAgentV3WithImages(messages, nil)
+}
+
+func flattenAgentV3WithImages(messages []ChatMessage, uploaded map[string]UploadedImage) (prompt, system string) {
 	blocks := make([]string, 0, len(messages))
 	systems := make([]string, 0, 2)
 	for _, m := range messages {
@@ -169,9 +173,13 @@ func flattenAgentV3(messages []ChatMessage) (prompt, system string) {
 				sb.WriteString(p.Text)
 				continue
 			}
-			// agent-v3 的图片要走 IDE 资源上传接口拿 image_id，本网关未实现
-			// （vision 默认关闭）。这里留占位而不是丢弃，避免模型把图当成不存在。
-			sb.WriteString("[图片（当前通道未上传，仅保留占位）]")
+			if uploaded != nil {
+				if _, ok := uploaded[strings.TrimSpace(p.ImageURL)]; ok {
+					// 已上传并作为独立 image_url 片段放入 user_input.messages
+					continue
+				}
+			}
+			sb.WriteString("[图片（未上传，仅保留占位）]")
 		}
 		text := sb.String()
 		role := strings.ToLower(strings.TrimSpace(m.Role))
@@ -418,19 +426,63 @@ func agentV3RenderVariables(userID, deviceID, model, prompt, system string, now 
 // agentV3RequestSeq 是一次会话内的请求序号（本次网关是无状态转发，恒为 1）。
 const agentV3RequestSeq = 1
 
-// buildAgentV3Body 组装 create_agent_task 的请求体。
+// buildAgentV3Body 组装 create_agent_task 的请求体（无上传图片时的兼容入口）。
 func (c *Client) buildAgentV3Body(req ChatRequest, cred Credentials, machineID, deviceID string) (map[string]any, []string, error) {
-	prompt, system := flattenAgentV3(req.Messages)
-	if strings.TrimSpace(prompt) == "" {
+	return c.buildAgentV3BodyWithImages(req, cred, machineID, deviceID, nil)
+}
+
+// buildAgentV3BodyWithImages 组装 create_agent_task 的请求体，并将已上传的图片写入 query 与 user_input.messages。
+func (c *Client) buildAgentV3BodyWithImages(req ChatRequest, cred Credentials, machineID, deviceID string, uploaded map[string]UploadedImage) (map[string]any, []string, error) {
+	prompt, system := flattenAgentV3WithImages(req.Messages, uploaded)
+	var orderedImgs []UploadedImage
+	seenImg := map[string]bool{}
+	for _, m := range req.Messages {
+		for _, p := range m.Parts {
+			if p.Type != "image_url" {
+				continue
+			}
+			k := strings.TrimSpace(p.ImageURL)
+			if img, ok := uploaded[k]; ok && !seenImg[img.URI] {
+				seenImg[img.URI] = true
+				orderedImgs = append(orderedImgs, img)
+			}
+		}
+	}
+	if strings.TrimSpace(prompt) == "" && len(orderedImgs) == 0 {
 		return nil, nil, fmt.Errorf("traectl: agent-v3 请求缺少可发送的对话内容")
 	}
 	servers, names, declared := agentV3BuildTools(req.Tools, req.ToolChoice)
 	numericDev := resolveChatDeviceID(deviceID, machineID, cred.UserID)
 
-	queryItems := []any{map[string]any{"type": "text", "data": map[string]any{"content": prompt}}}
+	queryItems := make([]any, 0, 1+len(orderedImgs))
+	if strings.TrimSpace(prompt) != "" {
+		queryItems = append(queryItems, map[string]any{"type": "text", "data": map[string]any{"content": prompt}})
+	}
+	for _, img := range orderedImgs {
+		queryItems = append(queryItems, map[string]any{
+			"type": "image",
+			"data": map[string]any{
+				"uri":       img.URI,
+				"url":       img.BestURL(),
+				"image_id":  img.ResourceIDOrURI(),
+				"mime_type": img.MimeType,
+			},
+		})
+	}
 	query, err := json.Marshal(queryItems)
 	if err != nil {
 		return nil, nil, err
+	}
+	userMessages := make([]any, 0, 1+len(orderedImgs))
+	if strings.TrimSpace(prompt) != "" {
+		userMessages = append(userMessages, map[string]any{"type": "text", "text_content": prompt})
+	}
+	for _, img := range orderedImgs {
+		userMessages = append(userMessages, map[string]any{
+			"type":      "image_url",
+			"image_id":  img.ResourceIDOrURI(),
+			"image_url": map[string]any{"url": img.BestURL()},
+		})
 	}
 	vars := agentV3RenderVariables(cred.UserID, numericDev, req.Model, prompt, system, time.Now())
 	varsJSON, err := json.Marshal(vars)
@@ -474,7 +526,7 @@ func (c *Client) buildAgentV3Body(req ChatRequest, cred Credentials, machineID, 
 		"query":                 string(query),
 		"user_input": map[string]any{
 			"id":       newShortHex(24),
-			"messages": []any{map[string]any{"type": "text", "text_content": prompt}},
+			"messages": userMessages,
 			"query":    string(query),
 		},
 		"history_id_list":                    []any{},
@@ -1009,8 +1061,12 @@ func agentV3Fallback(err error) bool {
 
 // chatAgentV3 走 agent-v3 通道完成一次对话。
 func (c *Client) chatAgentV3(ctx context.Context, req ChatRequest, onDelta func(Delta) error) error {
+	uploaded, err := c.uploadRequestImages(ctx, req)
+	if err != nil {
+		return err
+	}
 	cred, machineID, deviceID := c.Store.Snapshot()
-	body, declared, err := c.buildAgentV3Body(req, cred, machineID, deviceID)
+	body, declared, err := c.buildAgentV3BodyWithImages(req, cred, machineID, deviceID, uploaded)
 	if err != nil {
 		return err
 	}

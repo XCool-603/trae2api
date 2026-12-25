@@ -139,6 +139,16 @@ type Config struct {
 		// Proxy 全局出站代理（可选，支持 http/https/socks5，例如 "socks5://127.0.0.1:1080"）。
 		// 账号未单独配置 proxy 时默认使用此代理；留空则按环境变量系统代理。
 		Proxy string `json:"proxy"`
+		// ProxyPool 通用自动分配出口代理池（可选，支持 http/https/socks5/socks5h）。
+		// 未配置域专属池（cn_proxy_pool / intl_proxy_pool）时，国内版（trae）与国际版（trae-intl）
+		// 都会从该池按「最少使用」均衡分配不同出口代理。
+		ProxyPool []string `json:"proxy_pool"`
+		// CNProxyPool 国内版（trae）专属代理池（可选；非空时优先于 proxy_pool）。
+		CNProxyPool []string `json:"cn_proxy_pool"`
+		// IntlProxyPool 国际版（trae-intl）专属代理池（可选；非空时优先于 proxy_pool）。
+		IntlProxyPool []string `json:"intl_proxy_pool"`
+		// ProxyPoolAutoAssign 是否启用代理池自动分配（默认 true；仅在任意代理池非空时生效）。
+		ProxyPoolAutoAssign *bool `json:"proxy_pool_auto_assign"`
 	} `json:"trae"`
 
 	Schedule struct {
@@ -147,6 +157,13 @@ type Config struct {
 		// CheckinHours 签到执行的小时列表（24 小时制，默认 [9, 21]）。
 		CheckinHours []int `json:"checkin_hours"`
 	} `json:"schedule"`
+
+	DSH struct {
+		// Enabled 是否在网关内嵌 DeepSeek Harness (dsh) 网页 UI 与虚拟模型（默认 false）。
+		// 正常版本默认关闭以降低启动/运行时开销；如需使用 dsh 请改用独立插件 dsh-trae2api，
+		// 或显式设为 true（或环境变量 TRAE2API_EMBED_DSH=1）。
+		Enabled bool `json:"enabled"`
+	} `json:"dsh"`
 
 	SessionSticky struct {
 		// Enabled 会话粘性（同一多轮对话固定绑同一账号，最大化上游 prompt cache 命中）。
@@ -402,6 +419,23 @@ func (c *Config) AgentV3On() bool {
 	return c == nil || c.Trae.AgentV3 == nil || *c.Trae.AgentV3
 }
 
+// ProxyPoolAutoAssignOn 返回是否启用代理池自动分配（默认 true）。
+func (c *Config) ProxyPoolAutoAssignOn() bool {
+	if c == nil {
+		return false
+	}
+	hasPool := len(c.Trae.ProxyPool) > 0 || len(c.Trae.CNProxyPool) > 0 || len(c.Trae.IntlProxyPool) > 0
+	return hasPool && (c.Trae.ProxyPoolAutoAssign == nil || *c.Trae.ProxyPoolAutoAssign)
+}
+
+// EmbeddedDSHEnabled 返回是否启用内嵌 dsh（正常版本默认 false，需显式开启）。
+func (c *Config) EmbeddedDSHEnabled() bool {
+	if c != nil && c.DSH.Enabled {
+		return true
+	}
+	return os.Getenv("TRAE2API_EMBED_DSH") == "1"
+}
+
 // stripBOM 去掉 UTF-8 BOM。
 //
 // 为什么必须容忍它：Windows 上用记事本编辑 config.json 会自动写入 BOM，
@@ -413,8 +447,32 @@ func stripBOM(b []byte) []byte {
 	return bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 }
 
+func splitProxyEnv(name string) []string {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // normalize 校验并补齐派生字段。
 func (c *Config) normalize() error {
+	if len(c.Trae.ProxyPool) == 0 {
+		c.Trae.ProxyPool = splitProxyEnv("TRAE2API_PROXY_POOL")
+	}
+	if len(c.Trae.CNProxyPool) == 0 {
+		c.Trae.CNProxyPool = splitProxyEnv("TRAE2API_CN_PROXY_POOL")
+	}
+	if len(c.Trae.IntlProxyPool) == 0 {
+		c.Trae.IntlProxyPool = splitProxyEnv("TRAE2API_INTL_PROXY_POOL")
+	}
 	if strings.TrimSpace(c.Listen) == "" {
 		c.Listen = "127.0.0.1:7870"
 	}
@@ -445,9 +503,24 @@ func (c *Config) normalize() error {
 	if _, err := c.StickyTTL(); err != nil {
 		return err
 	}
-	// 代理 URL 校验（全局与账号级）
+	// 代理 URL 校验（全局、代理池与账号级）
 	if err := validateProxyURL(c.Trae.Proxy); err != nil {
 		return fmt.Errorf("config: trae.proxy 非法: %w", err)
+	}
+	for i, p := range c.Trae.ProxyPool {
+		if err := validateProxyURL(p); err != nil {
+			return fmt.Errorf("config: trae.proxy_pool[%d] 非法: %w", i, err)
+		}
+	}
+	for i, p := range c.Trae.CNProxyPool {
+		if err := validateProxyURL(p); err != nil {
+			return fmt.Errorf("config: trae.cn_proxy_pool[%d] 非法: %w", i, err)
+		}
+	}
+	for i, p := range c.Trae.IntlProxyPool {
+		if err := validateProxyURL(p); err != nil {
+			return fmt.Errorf("config: trae.intl_proxy_pool[%d] 非法: %w", i, err)
+		}
 	}
 	// 账号合法性：产品 key 必须是已知值
 	for i := range c.Trae.Accounts {
