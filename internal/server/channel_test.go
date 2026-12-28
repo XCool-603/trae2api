@@ -134,3 +134,18 @@ func TestWithAuthConsoleCookie(t *testing.T) {
 		t.Fatalf("want 200, got %d (called=%v)", rec.Code, nextCalled)
 	}
 }
+
+func TestNewTraeClientDisablesAgentV3ForIntl(t *testing.T) {
+	cfg := config.Default()
+	cnProd := traectl.Product{Key: "trae-cn", Edition: traectl.EditionCN}
+	intlProd := traectl.Product{Key: "trae-intl", Edition: traectl.EditionIntl}
+
+	cnClient := newTraeClient(cfg, cnProd)
+	if !cnClient.AgentV3 {
+		t.Fatalf("CN client should keep AgentV3 enabled by default")
+	}
+	intlClient := newTraeClient(cfg, intlProd)
+	if intlClient.AgentV3 {
+		t.Fatalf("Intl client must NOT hit CN agent-v3 host by default")
+	}
+}

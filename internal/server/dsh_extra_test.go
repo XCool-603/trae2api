@@ -272,6 +272,7 @@ func TestDSHInstallDescriptorReportsFoundPath(t *testing.T) {
 func TestDSHResetStopsProcessAndClearsLog(t *testing.T) {
 	withFakeDSH(t, "ok")
 	s := newDSHTestServer(t)
+	s.cfg.DSH.Enabled = true
 	m := s.dshAgent()
 
 	if _, err := m.Start(); err != nil {
@@ -416,6 +417,7 @@ func TestDSHResetIsIdempotent(t *testing.T) {
 func TestDSHExportIsSafeAttachment(t *testing.T) {
 	withFakeDSH(t, "ok")
 	s := newDSHTestServer(t)
+	s.cfg.DSH.Enabled = true
 	m := s.dshAgent()
 	if _, err := m.Start(); err != nil {
 		t.Fatalf("准备阶段启动假 dsh 失败: %v", err)

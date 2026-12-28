@@ -19,7 +19,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: "${APP_VERSION:-0.3.0}"
+        APP_VERSION: "${APP_VERSION:-0.3.1}"
 
     # 默认使用本地构建镜像；也可使用 GHCR 预构建镜像（免去服务器编译消耗）：
     # image: ghcr.io/xcool-603/trae2api:latest
@@ -118,7 +118,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: "${APP_VERSION:-0.3.0}"
+        APP_VERSION: "${APP_VERSION:-0.3.1}"
     depends_on:
       - warp-1
       - warp-2

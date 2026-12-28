@@ -166,8 +166,12 @@ func newTraeClient(cfg *config.Config, prod traectl.Product) *traectl.Client {
 	// 用同一个 base 会让国际账号的请求打到国内上游（或反之），
 	// 表现为"账号健康却总是失败"。
 	base := cfg.Trae.ChatBase
+	agentV3 := cfg.AgentV3On()
 	if prod.Edition == traectl.EditionIntl {
 		base = cfg.Intl.ChatHost
+		// agent-v3 目前固定使用 CN 主机（api5-normal.mchost.guru）与 CN 区域头，
+		// 国际版不能默认打过去，避免误用 CN 节点触发 4011 或鉴权失败。
+		agentV3 = false
 	}
 	return &traectl.Client{
 		Base:           base,
@@ -175,7 +179,7 @@ func newTraeClient(cfg *config.Config, prod traectl.Product) *traectl.Client {
 		IDEVersion:     cfg.Trae.IDEVersion,
 		IDEVersionCode: cfg.Trae.IDEVersionCode,
 		IdleTimeout:    idle,
-		AgentV3:        cfg.AgentV3On(),
+		AgentV3:        agentV3,
 		AgentV3Origin:  cfg.Trae.AgentV3Host,
 	}
 }
